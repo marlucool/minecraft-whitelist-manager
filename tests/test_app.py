@@ -30,7 +30,7 @@ class AuthTests(unittest.TestCase):
         rounds = 1000
         digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, rounds)
         enc = lambda value: base64.urlsafe_b64encode(value).decode()
-        encoded = f"pbkdf2_sha256\${rounds}\${enc(salt)}\${enc(digest)}"
+        encoded = f"pbkdf2_sha256${rounds}${enc(salt)}${enc(digest)}"
         with patch.object(app, "ADMIN_PASSWORD_HASH", encoded):
             self.assertTrue(app.password_matches(password))
             self.assertFalse(app.password_matches("incorrect"))
