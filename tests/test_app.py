@@ -17,6 +17,26 @@ class AuthTests(unittest.TestCase):
             with patch.object(app.time, "time", return_value=4_000_000_000):
                 self.assertFalse(app.valid_session(token))
 
+
+    def test_same_origin_fetch_metadata_when_origin_is_missing(self):
+        handler = app.Handler.__new__(app.Handler)
+        handler.headers = {"Host": "192.168.1.22:8765", "Sec-Fetch-Site": "same-origin"}
+        self.assertTrue(handler.origin_is_same())
+
+    def test_cross_site_fetch_metadata_is_rejected(self):
+        handler = app.Handler.__new__(app.Handler)
+        handler.headers = {"Host": "192.168.1.22:8765", "Sec-Fetch-Site": "cross-site"}
+        self.assertFalse(handler.origin_is_same())
+
+    def test_origin_header_takes_precedence(self):
+        handler = app.Handler.__new__(app.Handler)
+        handler.headers = {
+            "Host": "192.168.1.22:8765",
+            "Origin": "http://192.168.1.22:8765",
+            "Sec-Fetch-Site": "cross-site",
+        }
+        self.assertTrue(handler.origin_is_same())
+
     def test_session_tampering_is_rejected(self):
         with patch.object(app, "SESSION_SECRET", self.secret):
             token = app.session_cookie_value()
