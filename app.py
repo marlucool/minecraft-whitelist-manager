@@ -132,6 +132,93 @@ def run_fwhitelist_serialized(action: str, gamertag: str) -> str:
         return run_fwhitelist(action, gamertag)
 
 
+def find_bedrock_entry(players: list[dict[str, str]], identifier: str) -> dict[str, str] | None:
+    """Find a Bedrock entry by exact UUID or Floodgate-prefixed gamertag."""
+    if UUID_RE.fullmatch(identifier):
+        return next((player for player in players if player["uuid"].casefold() == identifier.casefold()), None)
+
+    expected_names = {identifier.casefold(), identifier.replace(" ", "_").casefold()}
+    for player in players:
+        if not player["uuid"].casefold().startswith(BEDROCK_UUID_PREFIX):
+            continue
+        stored_name = player["name"].casefold()
+        if any(stored_name.endswith(expected) for expected in expected_names):
+            return player
+    return None
+
+
+def fwhitelist_error(response: str) -> str | None:
+    """Recognise explicit Floodgate errors; an empty RCON reply is not success."""
+    message = response.strip()
+    lowered = message.casefold()
+    error_markers = (
+        "unable to find any existing account",
+        "global api is temporarily unavailable",
+        "given username is too short",
+        "given username is too long",
+        "invalid command syntax",
+        "unknown command",
+        "no permission",
+        "you do not have permission",
+        "not have permission",
+    )
+    if any(marker in lowered for marker in error_markers):
+        return message
+    return None
+
+
+def change_whitelist(action: str, identifier: str, timeout: float = VERIFY_TIMEOUT_SECONDS) -> tuple[str, str]:
+    """Run one Floodgate mutation and verify the expected state in whitelist.json."""
+    if action not in {"add", "remove"}:
+        raise ValueError("Unsupported whitelist operation.")
+    if not (NAME_RE.fullmatch(identifier) or UUID_RE.fullmatch(identifier)):
+        raise ValueError("Enter a valid Bedrock gamertag or whitelist UUID.")
+
+    with RCON_LOCK:
+        before = read_whitelist()
+        existing = find_bedrock_entry(before, identifier)
+        display_name = existing["name"] if existing else identifier
+
+        if action == "add" and existing:
+            return "info", f"{display_name} is already on the whitelist."
+        if action == "remove" and not existing:
+            return "info", f"{identifier} is not on the whitelist."
+
+        response = run_fwhitelist(action, identifier)
+        explicit_error = fwhitelist_error(response)
+        if explicit_error:
+            return "error", explicit_error
+
+        deadline = time.monotonic() + max(0.0, timeout)
+        last_read_error: Exception | None = None
+        while True:
+            try:
+                latest_players = read_whitelist()
+                last_read_error = None
+                now_present = find_bedrock_entry(latest_players, identifier) is not None
+                if (action == "add" and now_present) or (action == "remove" and not now_present):
+                    if action == "add":
+                        added = find_bedrock_entry(latest_players, identifier)
+                        return "success", f"Added {added['name'] if added else identifier} to the whitelist."
+                    return "success", f"Removed {display_name} from the whitelist."
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                last_read_error = exc
+
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(VERIFY_POLL_INTERVAL_SECONDS)
+
+        if last_read_error:
+            return "error", "The command was sent, but the manager could not read whitelist.json to verify the result. Check the manager's file permissions."
+        if action == "add":
+            return "error", (
+                f"Floodgate did not add {identifier}. Check the gamertag spelling. "
+                "If this is a new player, they may need to join a Geyser server once before Floodgate can resolve their account."
+            )
+        detail = f" Floodgate replied: {response}" if response else ""
+        return "error", f"Floodgate did not remove {display_name}; the whitelist entry is still present.{detail}"
+
+
 def read_whitelist() -> list[dict[str, str]]:
     with open(WHITELIST_FILE, "r", encoding="utf-8") as file:
         data = json.load(file)
