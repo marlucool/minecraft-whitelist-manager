@@ -181,18 +181,23 @@ class Handler(BaseHTTPRequestHandler):
         return {key: values[-1] for key, values in parse_qs(raw, keep_blank_values=True).items()}
 
     def origin_is_same(self) -> bool:
-        # Browsers normally send Origin on POST, but some clients omit it for
-        # same-origin form submissions. Fall back to Referer while still
-        # requiring an exact scheme + host match.
+        # Prefer the explicit Origin header. Fetch Metadata is a reliable
+        # same-origin signal for browser form submissions when Origin is
+        # omitted. Referer is the final fallback for older clients.
+        host = self.headers.get("Host", "").lower()
         origin = self.headers.get("Origin")
         if origin:
             parsed = urlsplit(origin)
-        else:
-            referer = self.headers.get("Referer")
-            if not referer:
-                return False
-            parsed = urlsplit(referer)
-        host = self.headers.get("Host", "").lower()
+            return parsed.netloc.lower() == host and parsed.scheme in {"https", "http"}
+
+        fetch_site = self.headers.get("Sec-Fetch-Site", "").lower()
+        if fetch_site:
+            return fetch_site == "same-origin"
+
+        referer = self.headers.get("Referer")
+        if not referer:
+            return False
+        parsed = urlsplit(referer)
         return parsed.netloc.lower() == host and parsed.scheme in {"https", "http"}
 
     def authorized_post(self, form: dict[str, str], session: str) -> bool:
