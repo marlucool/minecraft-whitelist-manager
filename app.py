@@ -426,12 +426,11 @@ class Handler(BaseHTTPRequestHandler):
         gamertag = form.get("gamertag", "").strip()
         action = "add" if path == "/add" else "remove"
         try:
-            result = run_fwhitelist_serialized(action, gamertag)
-            msg = result or f"{action.title()} command completed."
-            self.redirect("/?message=" + __import__("urllib.parse", fromlist=["quote"]).quote(msg[:180]))
+            status, message = change_whitelist(action, gamertag)
+            self.redirect(f"/?status={quote(status)}&message={quote(message[:240])}")
         except (OSError, ValueError, RuntimeError, ConnectionError, socket.timeout) as exc:
             logging.warning("Floodgate whitelist operation failed (%s): %s", action, exc)
-            self.send_html(page("Command failed", '<header><h1>Minecraft Admin</h1><a href="/">Back</a></header><section class="panel"><h2>Floodgate command failed</h2><p>Check that the server is running, RCON is enabled on loopback, and Floodgate is loaded. Inspect the service journal for details.</p></section>'), 502)
+            self.redirect(f"/?status=error&message={quote(str(exc)[:240])}")
 
     def do_OPTIONS(self) -> None:
         self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
