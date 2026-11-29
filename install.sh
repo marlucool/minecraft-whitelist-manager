@@ -65,7 +65,7 @@ def quote(value):
     if "\n" in value or "\r" in value: raise SystemExit("Newlines are not permitted")
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 with open(path, "w", encoding="utf-8") as f:
-    f.write('APP_HOST="127.0.0.1"\nAPP_PORT="8765"\nCOOKIE_SECURE="true"\n')
+    f.write('APP_HOST="0.0.0.0"\nAPP_PORT="8765"\nCOOKIE_SECURE="true"\n')
     f.write("ADMIN_PASSWORD_HASH=" + quote(admin_hash) + "\n")
     f.write("SESSION_SECRET=" + quote(session_secret) + "\n")
     f.write('RCON_HOST="127.0.0.1"\n')
