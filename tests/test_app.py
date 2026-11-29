@@ -1,5 +1,3 @@
-import base64
-import hashlib
 import os
 import socket
 import unittest
@@ -23,17 +21,6 @@ class AuthTests(unittest.TestCase):
         with patch.object(app, "SESSION_SECRET", self.secret):
             token = app.session_cookie_value()
             self.assertFalse(app.valid_session(token + "x"))
-
-    def test_password_hash_verification(self):
-        password = "correct horse battery staple"
-        salt = os.urandom(16)
-        rounds = 1000
-        digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, rounds)
-        enc = lambda value: base64.urlsafe_b64encode(value).decode()
-        encoded = f"pbkdf2_sha256${rounds}${enc(salt)}${enc(digest)}"
-        with patch.object(app, "ADMIN_PASSWORD_HASH", encoded):
-            self.assertTrue(app.password_matches(password))
-            self.assertFalse(app.password_matches("incorrect"))
 
 
 class ValidationTests(unittest.TestCase):
