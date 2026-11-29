@@ -124,6 +124,18 @@ class WhitelistChangeTests(unittest.TestCase):
         self.assertEqual(status, "success")
         self.assertIn(".KMARLUDABEST", message)
 
+    def test_add_can_use_floodgate_uuid(self):
+        player = {
+            "name": ".NewPlayer",
+            "uuid": "00000000-0000-0000-0009-0123456789ab",
+        }
+        with patch.object(app, "read_whitelist", side_effect=[[], [player]]):
+            with patch.object(app, "run_fwhitelist", return_value="") as command:
+                status, message = app.change_whitelist("add", player["uuid"], timeout=0)
+        command.assert_called_once_with("add", player["uuid"])
+        self.assertEqual(status, "success")
+        self.assertIn(".NewPlayer", message)
+
     def test_add_reports_error_if_file_does_not_change(self):
         with patch.object(app, "read_whitelist", return_value=[]):
             with patch.object(app, "run_fwhitelist", return_value=""):
@@ -164,6 +176,10 @@ class ValidationTests(unittest.TestCase):
             self.assertTrue(app.NAME_RE.fullmatch(valid), valid)
         for invalid in ('bad"name', "one;op", "two\nlines", "name\\x", ""):
             self.assertFalse(app.NAME_RE.fullmatch(invalid), invalid)
+
+    def test_floodgate_uuid_format_is_accepted(self):
+        self.assertTrue(app.UUID_RE.fullmatch("00000000-0000-0000-0009-01f64635cf05"))
+        self.assertFalse(app.UUID_RE.fullmatch("00000000-0000-0000-0009-not-a-uuid"))
 
     def test_rcon_packet_framing(self):
         left, right = socket.socketpair()
