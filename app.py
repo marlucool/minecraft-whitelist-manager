@@ -141,7 +141,21 @@ def read_whitelist() -> list[dict[str, str]]:
     return sorted(players, key=lambda item: item["name"].casefold())
 
 
-def page(title: str, body: str) -> bytes:
+def page(title: str, body: str, script_nonce: str | None = None) -> bytes:
+    script = ""
+    if script_nonce:
+        safe_nonce = html.escape(script_nonce, quote=True)
+        script = f"""<script nonce='{safe_nonce}'>
+document.querySelectorAll('form[method="post"]').forEach((form) => {{
+  form.addEventListener("submit", () => {{
+    const button = form.querySelector('button[type="submit"]');
+    if (button) {{
+      button.disabled = true;
+      button.textContent = form.action.endsWith("/remove") ? "Removing…" : "Adding…";
+    }}
+  }}, {{ once: true }});
+}});
+</script>"""
     doc = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{html.escape(title)} · Minecraft Admin</title>
@@ -155,7 +169,7 @@ button{{border:0;border-radius:9px;padding:11px 16px;background:var(--accent);co
 .actions{{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}}.player{{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}}.player:last-child{{border:0}}
 .small{{font-size:12px;color:var(--muted)}}.notice{{background:var(--panel2);border:1px solid var(--line);padding:12px 14px;border-radius:9px;margin:12px 0}}.error{{border-color:#74434a;color:#ffd0d0}}.success{{border-color:#38634e;color:#c5f4d8}}
 a{{color:var(--accent)}}form.inline{{margin:0}}.tag{{color:var(--muted);font-size:12px}}@media(max-width:520px){{main{{margin:24px auto}}.panel{{padding:17px}}header{{align-items:flex-start}}}}
-</style></head><body><main>{body}</main></body></html>"""
+</style></head><body><main>{body}</main>{script}</body></html>"""
     return doc.encode("utf-8")
 
 
@@ -167,7 +181,7 @@ class Handler(BaseHTTPRequestHandler):
         # Do not log request bodies, cookies, credentials or gamertags.
         super().log_message(fmt, *args)
 
-    def send_html(self, content: bytes, status: int = 200, headers: list[tuple[str, str]] | None = None) -> None:
+    def send_html(self, content: bytes, status: int = 200, headers: list[tuple[str, str]] | None = None, csp_nonce: str | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
@@ -175,7 +189,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "same-origin")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        csp = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        if csp_nonce:
+            csp += f"; script-src 'nonce-{csp_nonce}'"
+        self.send_header("Content-Security-Policy", csp)
         for key, value in headers or []:
             self.send_header(key, value)
         self.end_headers()
@@ -273,7 +290,8 @@ class Handler(BaseHTTPRequestHandler):
 <div class="actions"><button type="submit">Add to whitelist</button></div><p class="small">Wait for the page to reload before submitting the next player.</p></form></section>
 <section class="panel"><h2>Current whitelist <span class="tag">({len(players)})</span></h2>{entries}
 <p class="small">List is read from the server's whitelist.json. Changes are sent to Floodgate over local RCON.</p></section>"""
-            self.send_html(page("Whitelist", body))
+            script_nonce = secrets.token_urlsafe(18)
+            self.send_html(page("Whitelist", body, script_nonce), csp_nonce=script_nonce)
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             logging.warning("Could not read whitelist file: %s", exc)
             self.send_html(page("Whitelist unavailable", '<header><h1>Minecraft Admin</h1><a href="/logout">Sign out</a></header><section class="panel"><h2>Cannot read whitelist</h2><p>Check the configured whitelist path and service-account read permissions. Details are in the service journal.</p></section>'), 500)
