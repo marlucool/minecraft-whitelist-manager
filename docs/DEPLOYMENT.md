@@ -60,7 +60,7 @@ sudo journalctl -u minecraft-whitelist-manager -n 80 --no-pager
 curl -i http://127.0.0.1:8765/healthz
 \`\`\`
 
-The health endpoint should return HTTP 200 and \`ok\`. Then open \`http://127.0.0.1:8765/login\` from a trusted browser session. Because the production cookie is Secure, browser login should be tested through the Tailscale HTTPS URL.
+The health endpoint should return HTTP 200 and \`ok\`. Then open \`http://127.0.0.1:8765/login\` from a trusted browser session. Use the Tailscale HTTPS URL where possible. LAN HTTP sessions are enabled by default; only use trusted LANs.
 
 ## 5. Publish over Tailscale only
 
