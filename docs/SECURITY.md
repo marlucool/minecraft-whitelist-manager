@@ -7,13 +7,13 @@
 - Do not use Tailscale Funnel, a public reverse proxy, or router port forwarding. A LAN bind is intentional, but must be firewall-restricted.
 - RCON remains a local server-control interface and must never be exposed publicly.
 
-## Authentication and request protection
+## Access model and request protection
 
-- One administrator password, stored as a PBKDF2-HMAC-SHA256 verifier (310,000 iterations).
+- No website password: clicking **Enter** creates a session.
+- Network reachability is the access control. Anyone on a network allowed to reach TCP 8765 can manage the whitelist; restrict LAN access to trusted devices and use Tailscale ACLs for tailnet access.
 - Session tokens are signed with an independent random secret and expire after eight hours.
 - Session cookies are HttpOnly, SameSite=Strict, and Secure by default.
 - Authenticated state-changing POST requests require a session-bound CSRF token and same-origin Origin header.
-- Login attempts are throttled per source address in process memory.
 - Responses set no-store, no-sniff, frame denial, referrer policy, and a restrictive content security policy.
 
 Use a unique password of at least 14 characters. Keep \`/etc/minecraft-whitelist-manager.env\` root-owned and mode 0600. Do not put secrets in Git, shell history, screenshots, chat messages, or issue reports.
@@ -43,10 +43,10 @@ The application exposes only two game commands: Floodgate \`fwhitelist add\` and
 
 ## Incident response
 
-If the admin password or RCON password is exposed:
+If the RCON password is exposed:
 
 1. Stop the service: \`sudo systemctl stop minecraft-whitelist-manager\`.
-2. Rotate the relevant password in Minecraft/Tailscale administration.
+2. Rotate the RCON password in Minecraft server configuration.
 3. Update the protected environment file or rerun the installer after backing up that file.
 4. Restart and verify the service.
 5. Review tailnet membership and access controls.
