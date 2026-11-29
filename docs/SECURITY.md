@@ -1,0 +1,52 @@
+# Security model
+
+## Network boundary
+
+- The HTTP service binds only to loopback (\`127.0.0.1\` by default).
+- Tailscale Serve is the intended private HTTPS ingress.
+- Do not use Tailscale Funnel, a public reverse proxy, router port forwarding, or a LAN bind.
+- RCON remains a local server-control interface and must never be exposed publicly.
+
+## Authentication and request protection
+
+- One administrator password, stored as a PBKDF2-HMAC-SHA256 verifier (310,000 iterations).
+- Session tokens are signed with an independent random secret and expire after eight hours.
+- Session cookies are HttpOnly, SameSite=Strict, and Secure by default.
+- Authenticated state-changing POST requests require a session-bound CSRF token and same-origin Origin header.
+- Login attempts are throttled per source address in process memory.
+- Responses set no-store, no-sniff, frame denial, referrer policy, and a restrictive content security policy.
+
+Use a unique password of at least 14 characters. Keep \`/etc/minecraft-whitelist-manager.env\` root-owned and mode 0600. Do not put secrets in Git, shell history, screenshots, chat messages, or issue reports.
+
+## Least privilege
+
+The systemd service runs as \`minecraft-whitelist\`, not root. It requires:
+
+- Read access to \`whitelist.json\`.
+- Loopback TCP access to the RCON port.
+- Read access to its application code and environment file.
+
+It does not need write access to the Minecraft directory. The server itself applies whitelist changes through RCON.
+
+## Command safety
+
+The application exposes only two game commands: Floodgate \`fwhitelist add\` and \`fwhitelist remove\`. It does not accept arbitrary console commands. Gamertags are validated against a restricted character set before being quoted into the command.
+
+## Known limitations
+
+- Single shared administrator account; no per-user audit identities.
+- Login throttling is in-memory and resets when the service restarts.
+- No MFA is implemented; tailnet membership and ACLs are part of the security boundary.
+- The app uses Python's built-in HTTP server behind Tailscale Serve. Do not expose it directly to untrusted networks.
+- The whitelist display reads \`whitelist.json\`; it does not query a separate player database.
+- A successful RCON response means the command was accepted by the server; verify the resulting whitelist state after changes.
+
+## Incident response
+
+If the admin password or RCON password is exposed:
+
+1. Stop the service: \`sudo systemctl stop minecraft-whitelist-manager\`.
+2. Rotate the relevant password in Minecraft/Tailscale administration.
+3. Update the protected environment file or rerun the installer after backing up that file.
+4. Restart and verify the service.
+5. Review tailnet membership and access controls.
