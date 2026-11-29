@@ -7,7 +7,7 @@ A small, dependency-free admin web app for managing a Paper server's **Floodgate
 - Uses Floodgate's `fwhitelist add` / `fwhitelist remove` commands.
 - Reads the server's `whitelist.json` for the current list.
 - Password-protected login, signed session cookie, CSRF protection and login throttling.
-- Binds to `127.0.0.1`; publish it with Tailscale Serve, not a public reverse proxy.
+- Binds to `0.0.0.0` by default so it listens on all interfaces. Restrict inbound TCP 8765 with the host firewall to trusted LAN/Tailscale sources; do not expose it to the public internet.
 
 > This app does not configure Geyser, Floodgate, server authentication, Playit or the Minecraft whitelist policy for you. Apply and verify those server settings separately before exposing the game server.
 
@@ -80,7 +80,7 @@ Supported variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `APP_HOST` | `127.0.0.1` | Bind address; keep loopback |
+| `APP_HOST` | `0.0.0.0` | Bind address; all interfaces by default |
 | `APP_PORT` | `8765` | Local HTTP port |
 | `ADMIN_PASSWORD_HASH` | required | PBKDF2-SHA256 password hash |
 | `SESSION_SECRET` | required | Random signing key |
