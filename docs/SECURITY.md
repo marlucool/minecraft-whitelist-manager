@@ -16,7 +16,7 @@
 - Authenticated state-changing POST requests require a session-bound CSRF token and same-origin Origin header.
 - Responses set no-store, no-sniff, frame denial, referrer policy, and a restrictive content security policy.
 
-Keep `\\`/etc/minecraft-whitelist-manager.env\\`` root-owned and mode 0600. Do not put the RCON secret in Git, shell history, screenshots, chat messages, or issue reports.
+Keep `/etc/minecraft-whitelist-manager.env` root-owned and mode 0600. Do not put the RCON secret in Git, shell history, screenshots, chat messages, or issue reports.
 
 ## Least privilege
 
