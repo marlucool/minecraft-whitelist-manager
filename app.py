@@ -13,6 +13,7 @@ import re
 import secrets
 import socket
 import struct
+import threading
 import time
 from http import HTTPStatus
 from http.cookies import SimpleCookie
@@ -32,6 +33,8 @@ SESSION_SECONDS = 8 * 60 * 60
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 MAX_BODY = 8192
 NAME_RE = re.compile(r"^[A-Za-z0-9 _.-]{1,32}$")
+# RCON mutations share Floodgate whitelist state; do not overlap them.
+RCON_LOCK = threading.Lock()
 
 
 def session_cookie_value() -> str:
@@ -118,6 +121,11 @@ def run_fwhitelist(action: str, gamertag: str) -> str:
         if response_id != 2:
             raise RuntimeError("Unexpected RCON command response.")
         return response.strip() or "Command sent."
+
+
+def run_fwhitelist_serialized(action: str, gamertag: str) -> str:
+    with RCON_LOCK:
+        return run_fwhitelist(action, gamertag)
 
 
 def read_whitelist() -> list[dict[str, str]]:
@@ -262,7 +270,7 @@ class Handler(BaseHTTPRequestHandler):
 <section class="panel"><h2>Add Bedrock player</h2><p>Enter the player's exact Xbox/Microsoft gamertag. Floodgate handles its own username prefix.</p>
 <form method="post" action="/add"><input type="hidden" name="csrf" value="{csrf_for_session(session)}">
 <label for="gamertag">Gamertag</label><input id="gamertag" name="gamertag" maxlength="32" autocomplete="off" placeholder="Player gamertag" required>
-<div class="actions"><button type="submit">Add to whitelist</button></div></form></section>
+<div class="actions"><button type="submit">Add to whitelist</button></div><p class="small">Wait for the page to reload before submitting the next player.</p></form></section>
 <section class="panel"><h2>Current whitelist <span class="tag">({len(players)})</span></h2>{entries}
 <p class="small">List is read from the server's whitelist.json. Changes are sent to Floodgate over local RCON.</p></section>"""
             self.send_html(page("Whitelist", body))
@@ -307,7 +315,7 @@ class Handler(BaseHTTPRequestHandler):
         gamertag = form.get("gamertag", "").strip()
         action = "add" if path == "/add" else "remove"
         try:
-            result = run_fwhitelist(action, gamertag)
+            result = run_fwhitelist_serialized(action, gamertag)
             msg = result or f"{action.title()} command completed."
             self.redirect("/?message=" + __import__("urllib.parse", fromlist=["quote"]).quote(msg[:180]))
         except (OSError, ValueError, RuntimeError, ConnectionError, socket.timeout) as exc:
