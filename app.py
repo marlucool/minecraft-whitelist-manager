@@ -303,8 +303,8 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> None:
     if not ADMIN_PASSWORD_HASH or not SESSION_SECRET or not RCON_PASSWORD:
         raise SystemExit("Missing required environment variables. See README.md.")
-    if HOST not in {"127.0.0.1", "::1", "localhost"}:
-        raise SystemExit("Refusing to bind beyond loopback. Publish through Tailscale Serve.")
+    if HOST not in {"127.0.0.1", "::1", "localhost", "0.0.0.0"}:
+        raise SystemExit("APP_HOST must be 127.0.0.1, ::1, localhost, or 0.0.0.0.")
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True
     print(f"Whitelist Manager listening on {HOST}:{PORT}", flush=True)
