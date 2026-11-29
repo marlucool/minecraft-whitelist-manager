@@ -1,0 +1,105 @@
+# Deployment on Proxmox
+
+## 1. Check the server before installing
+
+Run these commands on the Proxmox host:
+
+\`\`\`bash
+grep -E '^(online-mode|white-list|enforce-whitelist|enable-rcon|rcon.port)=' /tank/minecraft/server.properties
+grep -n -A 12 '^bedrock:' /tank/minecraft/plugins/Geyser-Spigot/config.yml
+grep -n -A 4 'auth-type:' /tank/minecraft/plugins/Geyser-Spigot/config.yml
+\`\`\`
+
+Expected security posture before exposing the game server:
+
+- \`online-mode=true\`
+- \`white-list=true\`
+- \`enforce-whitelist=true\`
+- Geyser \`auth-type: floodgate\`
+- Floodgate and Geyser successfully loaded after restart
+
+Do not paste or share \`rcon.password\`, Floodgate key files, or the admin password.
+
+## 2. Back up configuration
+
+\`\`\`bash
+cd /tank/minecraft
+backup="/tank/backups/minecraft-config-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$backup"
+cp -a server.properties whitelist.json plugins/Geyser-Spigot/config.yml plugins/floodgate/config.yml "$backup"/
+echo "Backup: $backup"
+\`\`\`
+
+If your Floodgate config is stored at a different path, adjust the copy command. Preserve the backup.
+
+## 3. Install the manager
+
+\`\`\`bash
+git clone https://github.com/marlucool/minecraft-whitelist-manager.git /opt/minecraft-whitelist-manager
+cd /opt/minecraft-whitelist-manager
+sudo bash ./install.sh
+\`\`\`
+
+The installer asks for a new admin password and the existing RCON password interactively. The admin password must be at least 14 characters. Credentials are written to \`/etc/minecraft-whitelist-manager.env\` with mode 0600.
+
+The service account is named \`minecraft-whitelist\`. If the Minecraft server uses a \`minecraft\` Unix group, the installer adds the service account to it. Otherwise, grant it read/traverse access to the whitelist path using ACLs, for example:
+
+\`\`\`bash
+sudo setfacl -m u:minecraft-whitelist:--x /tank
+sudo setfacl -m u:minecraft-whitelist:--x /tank/minecraft
+sudo setfacl -m u:minecraft-whitelist:r-- /tank/minecraft/whitelist.json
+\`\`\`
+
+If ACL tools are unavailable, use a dedicated read-only group rather than making the whitelist world-readable.
+
+## 4. Verify locally
+
+\`\`\`bash
+sudo systemctl status minecraft-whitelist-manager
+sudo journalctl -u minecraft-whitelist-manager -n 80 --no-pager
+curl -i http://127.0.0.1:8765/healthz
+\`\`\`
+
+The health endpoint should return HTTP 200 and \`ok\`. Then open \`http://127.0.0.1:8765/login\` from a trusted browser session. Because the production cookie is Secure, browser login should be tested through the Tailscale HTTPS URL.
+
+## 5. Publish over Tailscale only
+
+\`\`\`bash
+sudo tailscale serve --bg http://127.0.0.1:8765
+sudo tailscale serve status
+\`\`\`
+
+Use the HTTPS URL printed by Tailscale. Do not enable Funnel. Do not forward port 8765 on the router. Do not bind the application to the LAN or public interface.
+
+If your installed Tailscale CLI reports different Serve syntax, check \`tailscale serve --help\` and configure an HTTPS Serve handler that proxies to \`http://127.0.0.1:8765\`; do not enable Funnel.
+
+To remove the Serve configuration:
+
+\`\`\`bash
+sudo tailscale serve reset
+\`\`\`
+
+## 6. Test whitelist operations
+
+1. Confirm the current whitelist displayed in the app.
+2. Add one approved Bedrock gamertag.
+3. Confirm the Floodgate command succeeds and the entry appears in \`whitelist.json\`.
+4. Remove that test entry if it should not remain.
+5. Confirm an unapproved player cannot join once whitelist enforcement is enabled.
+
+The UI does not edit \`server.properties\` and does not enable whitelist enforcement. It does not manage Java UUIDs or operator permissions.
+
+## 7. Troubleshooting
+
+\`\`\`bash
+sudo systemctl status minecraft-whitelist-manager
+sudo journalctl -u minecraft-whitelist-manager -f
+sudo ss -lntp | grep 8765
+sudo ss -lntp | grep 25575
+\`\`\`
+
+Expected listeners: app on \`127.0.0.1:8765\`; RCON on loopback only. If RCON listens on all interfaces, correct \`server.properties\`/firewall policy so it is not reachable externally.
+
+If the app reports an RCON error, verify the RCON password and port in the protected environment file and confirm Floodgate is loaded. Do not expose RCON to fix connectivity.
+
+If the whitelist cannot be read, verify the service account's directory traversal and file read permissions.
