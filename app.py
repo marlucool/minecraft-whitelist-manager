@@ -55,6 +55,26 @@ def valid_session(value: str) -> bool:
 def csrf_for_session(value: str) -> str:
     return hmac.new(SESSION_SECRET.encode(), ("csrf:" + value).encode(), hashlib.sha256).hexdigest()
 
+def login_challenge_value() -> str:
+    nonce = secrets.token_urlsafe(32)
+    signature = hmac.new(SESSION_SECRET.encode(), ("login:" + nonce).encode(), hashlib.sha256).hexdigest()
+    return f"{nonce}.{signature}"
+
+
+def valid_login_challenge(cookie_value: str, submitted_value: str) -> bool:
+    if not cookie_value or not submitted_value:
+        return False
+    expected = hmac.new(
+        SESSION_SECRET.encode(),
+        ("login:" + cookie_value.rsplit(".", 1)[0]).encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    try:
+        nonce, signature = cookie_value.rsplit(".", 1)
+    except ValueError:
+        return False
+    return hmac.compare_digest(cookie_value, submitted_value) and hmac.compare_digest(signature, expected)
+
 
 def rcon_packet(sock: socket.socket, request_id: int, packet_type: int, body: str) -> None:
     payload = struct.pack("<ii", request_id, packet_type) + body.encode("utf-8") + b"\x00\x00"
@@ -146,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         for key, value in headers or []:
             self.send_header(key, value)
@@ -213,10 +233,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         session = self.session()
         if path == "/login" and not session:
-            self.send_html(page("Enter", """
+            challenge = login_challenge_value()
+            cookie = f"wm_login={challenge}; Path=/login; Max-Age=300; HttpOnly; SameSite=Strict" + ("; Secure" if COOKIE_SECURE else "")
+            self.send_html(page("Enter", f"""
 <header><h1>Minecraft Admin</h1><span class="tag">PRIVATE NETWORK</span></header>
 <section class="panel"><h2>Welcome</h2><p>Access is controlled by your LAN and Tailscale network. Anyone who can reach this page can manage the whitelist.</p>
-<form method="post" action="/login"><div class="actions"><button type="submit">Enter</button></div></form></section>"""))
+<form method="post" action="/login"><input type="hidden" name="challenge" value="{challenge}"><div class="actions"><button type="submit">Enter</button></div></form></section>"""), headers=[("Set-Cookie", cookie)])
             return
         if not session:
             self.redirect("/login")
@@ -257,14 +279,22 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/login":
-            # The network boundary (LAN/Tailscale ACLs and firewall) is the access control.
-            # Require a same-origin POST so another website cannot silently create a session.
-            if not self.origin_is_same():
-                self.send_html(page("Request rejected", "<section class='panel'><h2>Request rejected</h2><p>Open this page directly on your private network.</p></section>"), 403)
+            # A signed, short-lived, SameSite=Strict challenge avoids relying on
+            # browser-specific Origin/Referer headers while preventing login CSRF.
+            login_cookie = self.cookies().get("wm_login")
+            cookie_value = login_cookie.value if login_cookie else ""
+            if not valid_login_challenge(cookie_value, form.get("challenge", "")):
+                self.send_html(page("Login expired", "<section class='panel'><h2>Login page expired</h2><p>Reload the page and press Enter again.</p></section>"), 403)
                 return
             value = session_cookie_value()
             cookie = f"wm_session={value}; Path=/; Max-Age={SESSION_SECONDS}; HttpOnly; SameSite=Strict" + ("; Secure" if COOKIE_SECURE else "")
-            self.redirect("/", cookie)
+            clear_login = "wm_login=; Path=/login; Max-Age=0; HttpOnly; SameSite=Strict" + ("; Secure" if COOKIE_SECURE else "")
+            self.send_response(HTTPStatus.SEE_OTHER)
+            self.send_header("Location", "/")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Set-Cookie", cookie)
+            self.send_header("Set-Cookie", clear_login)
+            self.end_headers()
             return
 
         session = self.session()
