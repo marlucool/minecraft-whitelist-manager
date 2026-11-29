@@ -6,7 +6,7 @@ A small, dependency-free admin web app for managing a Paper server's **Floodgate
 - Talks to Minecraft through local RCON; never exposes RCON to the network.
 - Uses Floodgate's `fwhitelist add` / `fwhitelist remove` commands.
 - Reads the server's `whitelist.json` for the current list.
-- Password-protected login, signed session cookie, CSRF protection and login throttling.
+- Passwordless Enter button; access is controlled by LAN/Tailscale network reachability. Signed session cookie and CSRF protection remain.
 - Binds to `0.0.0.0` by default so it listens on all interfaces. Restrict inbound TCP 8765 with the host firewall to trusted LAN/Tailscale sources; do not expose it to the public internet.
 
 > This app does not configure Geyser, Floodgate, server authentication, Playit or the Minecraft whitelist policy for you. Apply and verify those server settings separately before exposing the game server.
@@ -28,7 +28,7 @@ cd /opt/minecraft-whitelist-manager
 sudo bash ./install.sh
 ```
 
-The installer creates a dedicated service account, installs the app under `/opt`, creates a protected environment file, and registers a systemd service. It prompts for the admin password and RCON password; neither is stored in Git.
+The installer creates a dedicated service account, installs the app under `/opt`, creates a protected environment file, and registers a systemd service. It prompts only for your existing Minecraft RCON password; no website password is required.
 
 Default Minecraft directory: `/tank/minecraft`.
 
@@ -53,7 +53,7 @@ sudo tailscale serve reset
 ## Use
 
 1. Open the private Tailscale HTTPS URL.
-2. Sign in with the admin password configured during installation.
+2. Click **Enter**. There is no website password; anyone who can reach the app over your LAN or tailnet can manage the whitelist.
 3. Add or remove Bedrock gamertags.
 4. Check the displayed whitelist and verify the player can join.
 
@@ -70,7 +70,7 @@ Before enabling a public Bedrock Playit tunnel, verify all of the following:
 - Only intended players appear in the whitelist.
 - The Playit tunnel is **UDP** and targets the actual Geyser Bedrock UDP port.
 
-Back up `server.properties`, `whitelist.json`, and the Geyser/Floodgate configuration before changing them. Do not share the RCON or admin password.
+Back up `server.properties`, `whitelist.json`, and the Geyser/Floodgate configuration before changing them. Do not share the RCON password. There is no website password.
 
 ## Configuration
 
@@ -82,9 +82,8 @@ Supported variables:
 |---|---|---|
 | `APP_HOST` | `0.0.0.0` | Bind address; all interfaces by default |
 | `APP_PORT` | `8765` | Local HTTP port |
-| `ADMIN_PASSWORD_HASH` | required | PBKDF2-SHA256 password hash |
 | `SESSION_SECRET` | required | Random signing key |
-| `COOKIE_SECURE` | `true` | Secure cookie for Tailscale HTTPS |
+| `COOKIE_SECURE` | `false` | Allows browser sessions over LAN HTTP; use trusted networks only |
 | `RCON_HOST` | `127.0.0.1` | RCON host |
 | `RCON_PORT` | `25575` | RCON port |
 | `RCON_PASSWORD` | required | Minecraft RCON password |
