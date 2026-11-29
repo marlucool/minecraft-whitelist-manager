@@ -29,6 +29,15 @@ if [[ -d "$(dirname "$0")/docs" ]]; then
   find "$APP_DIR/docs" -type f -exec chmod 0644 {} \;
 fi
 
+# Grant only the service account the directory traversal and whitelist read access it needs.
+if command -v setfacl >/dev/null 2>&1; then
+  setfacl -m u:minecraft-whitelist:--x /tank 2>/dev/null || true
+  setfacl -m u:minecraft-whitelist:--x "$(dirname "$WHITELIST_FILE")" 2>/dev/null || true
+  setfacl -m u:minecraft-whitelist:r-- "$WHITELIST_FILE"
+else
+  echo "NOTICE: setfacl is unavailable. Ensure minecraft-whitelist can traverse the whitelist directory and read the file."
+fi
+
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "Credentials are stored only in $ENV_FILE (mode 600)."
   read -r -s -p "New admin password (minimum 14 characters): " ADMIN_PASSWORD; echo
