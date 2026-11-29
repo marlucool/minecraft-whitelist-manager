@@ -3,8 +3,8 @@ set -euo pipefail
 APP_DIR="/opt/minecraft-whitelist-manager"
 ENV_FILE="/etc/minecraft-whitelist-manager.env"
 SERVICE_FILE="/etc/systemd/system/minecraft-whitelist-manager.service"
-MINECRAFT_DIR="\${MINECRAFT_DIR:-/tank/minecraft}"
-WHITELIST_FILE="\${WHITELIST_FILE:-$MINECRAFT_DIR/whitelist.json}"
+MINECRAFT_DIR="${MINECRAFT_DIR:-/tank/minecraft}"
+WHITELIST_FILE="${WHITELIST_FILE:-$MINECRAFT_DIR/whitelist.json}"
 
 if [[ "$(id -u)" -ne 0 ]]; then echo "Run as root: sudo ./install.sh" >&2; exit 1; fi
 if [[ ! -f "$WHITELIST_FILE" ]]; then echo "Cannot find $WHITELIST_FILE. Set MINECRAFT_DIR or WHITELIST_FILE." >&2; exit 1; fi
@@ -41,10 +41,10 @@ fi
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "Credentials are stored only in $ENV_FILE (mode 600)."
   read -r -s -p "New admin password (minimum 14 characters): " ADMIN_PASSWORD; echo
-  if [[ "\${#ADMIN_PASSWORD}" -lt 14 ]]; then echo "Password must be at least 14 characters." >&2; exit 1; fi
+  if [[ "${#ADMIN_PASSWORD}" -lt 14 ]]; then echo "Password must be at least 14 characters." >&2; exit 1; fi
   read -r -s -p "Minecraft RCON password: " RCON_PASSWORD; echo
   if [[ -z "$RCON_PASSWORD" || "$RCON_PASSWORD" == *$'\n'* ]]; then echo "RCON password cannot be empty or contain a newline." >&2; exit 1; fi
-  read -r -p "RCON port [25575]: " RCON_PORT; RCON_PORT="\${RCON_PORT:-25575}"
+  read -r -p "RCON port [25575]: " RCON_PORT; RCON_PORT="${RCON_PORT:-25575}"
   if [[ ! "$RCON_PORT" =~ ^[0-9]+$ ]] || (( RCON_PORT < 1 || RCON_PORT > 65535 )); then echo "Invalid RCON port." >&2; exit 1; fi
 
   ADMIN_HASH="$(ADMIN_PASSWORD="$ADMIN_PASSWORD" python3 - <<'PY'
@@ -54,7 +54,7 @@ salt = secrets.token_bytes(16)
 rounds = 310000
 digest = hashlib.pbkdf2_hmac("sha256", password, salt, rounds)
 enc = lambda b: base64.urlsafe_b64encode(b).decode()
-print(f"pbkdf2_sha256\${rounds}\${enc(salt)}\${enc(digest)}")
+print(f"pbkdf2_sha256${rounds}${enc(salt)}${enc(digest)}")
 PY
 )"
   SESSION_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
