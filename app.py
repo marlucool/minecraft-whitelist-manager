@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import html
 import json
+import logging
 import os
 import re
 import secrets
@@ -30,6 +31,7 @@ RCON_PORT = int(os.getenv("RCON_PORT", "25575"))
 RCON_PASSWORD = os.getenv("RCON_PASSWORD", "")
 WHITELIST_FILE = os.getenv("WHITELIST_FILE", "/tank/minecraft/whitelist.json")
 SESSION_SECONDS = 8 * 60 * 60
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 MAX_BODY = 8192
 NAME_RE = re.compile(r"^[A-Za-z0-9 _.-]{1,32}$")
 LOGIN_FAILURES: dict[str, list[float]] = {}
@@ -246,7 +248,8 @@ class Handler(BaseHTTPRequestHandler):
 <section class="panel"><h2>Current whitelist <span class="tag">({len(players)})</span></h2>{entries}
 <p class="small">List is read from the server's whitelist.json. Changes are sent to Floodgate over local RCON.</p></section>"""
             self.send_html(page("Whitelist", body))
-        except (OSError, ValueError, json.JSONDecodeError):
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            logging.warning("Could not read whitelist file: %s", exc)
             self.send_html(page("Whitelist unavailable", '<header><h1>Minecraft Admin</h1><a href="/logout">Sign out</a></header><section class="panel"><h2>Cannot read whitelist</h2><p>Check the configured whitelist path and service-account read permissions. Details are in the service journal.</p></section>'), 500)
 
     def do_POST(self) -> None:
@@ -289,7 +292,8 @@ class Handler(BaseHTTPRequestHandler):
             result = run_fwhitelist(action, gamertag)
             msg = result or f"{action.title()} command completed."
             self.redirect("/?message=" + __import__("urllib.parse", fromlist=["quote"]).quote(msg[:180]))
-        except (OSError, ValueError, RuntimeError, ConnectionError, socket.timeout):
+        except (OSError, ValueError, RuntimeError, ConnectionError, socket.timeout) as exc:
+            logging.warning("Floodgate whitelist operation failed (%s): %s", action, exc)
             self.send_html(page("Command failed", '<header><h1>Minecraft Admin</h1><a href="/">Back</a></header><section class="panel"><h2>Floodgate command failed</h2><p>Check that the server is running, RCON is enabled on loopback, and Floodgate is loaded. Inspect the service journal for details.</p></section>'), 502)
 
     def do_OPTIONS(self) -> None:
