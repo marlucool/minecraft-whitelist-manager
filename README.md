@@ -2,7 +2,7 @@
 
 A small, dependency-free admin web app for managing a Paper server's **Floodgate Bedrock whitelist**.
 
-- Designed for a private Tailscale network.
+- Designed for private LAN and Tailscale access.
 - Talks to Minecraft through local RCON; never exposes RCON to the network.
 - Uses Floodgate's `fwhitelist add` / `fwhitelist remove` commands.
 - Reads the server's `whitelist.json` for the current list.
@@ -42,7 +42,7 @@ After the service is running:
 sudo tailscale serve --bg http://127.0.0.1:8765
 ```
 
-Use the HTTPS URL Tailscale reports for your machine. Do not use Funnel, a public reverse proxy, or a router port-forward for this admin app. Confirm the URL is reachable only from your tailnet.
+Use the HTTPS URL Tailscale reports for your machine. LAN access is also available on TCP 8765. Do not use Funnel, a public reverse proxy, or a router port-forward. Restrict inbound TCP 8765 to trusted LAN and tailnet devices.
 
 To remove the Serve configuration later:
 
