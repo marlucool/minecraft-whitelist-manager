@@ -379,7 +379,7 @@ class Handler(BaseHTTPRequestHandler):
 {notice}
 <section class="panel"><h2>Add Bedrock player</h2><p>Enter the player's exact Xbox/Microsoft gamertag. Floodgate handles its own username prefix.</p>
 <form method="post" action="/add"><input type="hidden" name="csrf" value="{csrf_for_session(session)}">
-<label for="gamertag">Gamertag</label><input id="gamertag" name="gamertag" maxlength="32" autocomplete="off" placeholder="Player gamertag" required>
+<label for="gamertag">Gamertag or Floodgate UUID</label><input id="gamertag" name="gamertag" maxlength="36" autocomplete="off" placeholder="Gamertag or 00000000-0000-0000-0009-…" required>
 <div class="actions"><button type="submit">Add to whitelist</button></div><p class="small">The manager checks whitelist.json before reporting success. You do not need to refresh manually.</p></form></section>
 <section class="panel"><h2>Current whitelist <span class="tag">({len(players)})</span></h2>{entries}
 <p class="small">List is read from the server's whitelist.json. Changes are sent to Floodgate over local RCON.</p></section>"""
