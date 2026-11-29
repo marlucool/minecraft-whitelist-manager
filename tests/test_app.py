@@ -89,6 +89,15 @@ class SerializationTests(unittest.TestCase):
         self.assertEqual(metrics["maximum"], 1)
 
 
+class PageTests(unittest.TestCase):
+    def test_submission_buttons_lock_after_first_submit(self):
+        rendered = app.page("Whitelist", "<form method='post'></form>", "test-nonce").decode("utf-8")
+        self.assertIn("<script nonce='test-nonce'>", rendered)
+        self.assertIn("button.disabled = true", rendered)
+        self.assertIn("Adding…", rendered)
+        self.assertIn("Removing…", rendered)
+
+
 class ValidationTests(unittest.TestCase):
     def test_gamertag_validation(self):
         for valid in ("KMARLUDABEST", "NEONcat090", "Player Name", "Player_2", "name-1."):
