@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import hmac
 import html
@@ -23,7 +22,6 @@ from urllib.parse import parse_qs, urlsplit
 
 HOST = os.getenv("APP_HOST", "127.0.0.1")
 PORT = int(os.getenv("APP_PORT", "8765"))
-ADMIN_PASSWORD_HASH = os.getenv("ADMIN_PASSWORD_HASH", "")
 SESSION_SECRET = os.getenv("SESSION_SECRET", "")
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "true").lower() in {"1", "true", "yes"}
 RCON_HOST = os.getenv("RCON_HOST", "127.0.0.1")
@@ -34,20 +32,6 @@ SESSION_SECONDS = 8 * 60 * 60
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 MAX_BODY = 8192
 NAME_RE = re.compile(r"^[A-Za-z0-9 _.-]{1,32}$")
-LOGIN_FAILURES: dict[str, list[float]] = {}
-
-
-def password_matches(candidate: str) -> bool:
-    try:
-        algorithm, rounds, salt_text, digest_text = ADMIN_PASSWORD_HASH.split("$", 3)
-        if algorithm != "pbkdf2_sha256":
-            return False
-        salt = base64.urlsafe_b64decode(salt_text.encode())
-        expected = base64.urlsafe_b64decode(digest_text.encode())
-        actual = hashlib.pbkdf2_hmac("sha256", candidate.encode(), salt, int(rounds))
-        return hmac.compare_digest(actual, expected)
-    except (ValueError, TypeError):
-        return False
 
 
 def session_cookie_value() -> str:
@@ -216,11 +200,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         session = self.session()
         if path == "/login" and not session:
-            self.send_html(page("Sign in", """
-<header><h1>Minecraft Admin</h1><span class="tag">PRIVATE</span></header>
-<section class="panel"><h2>Sign in</h2><p>Private Floodgate whitelist management.</p>
-<form method="post" action="/login"><label for="password">Admin password</label><input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
-<div class="actions"><button type="submit">Sign in</button></div></form></section>"""))
+            self.send_html(page("Enter", """
+<header><h1>Minecraft Admin</h1><span class="tag">PRIVATE NETWORK</span></header>
+<section class="panel"><h2>Welcome</h2><p>Access is controlled by your LAN and Tailscale network. Anyone who can reach this page can manage the whitelist.</p>
+<form method="post" action="/login"><div class="actions"><button type="submit">Enter</button></div></form></section>"""))
             return
         if not session:
             self.redirect("/login")
@@ -261,19 +244,11 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/login":
-            ip = self.client_address[0]
-            now = time.time()
-            attempts = [stamp for stamp in LOGIN_FAILURES.get(ip, []) if now - stamp < 300]
-            LOGIN_FAILURES[ip] = attempts
-            if len(attempts) >= 5:
-                self.send_html(page("Try later", "<section class='panel'><h2>Too many attempts</h2><p>Wait five minutes and try again.</p></section>"), 429)
+            # The network boundary (LAN/Tailscale ACLs and firewall) is the access control.
+            # Require a same-origin POST so another website cannot silently create a session.
+            if not self.origin_is_same():
+                self.send_html(page("Request rejected", "<section class='panel'><h2>Request rejected</h2><p>Open this page directly on your private network.</p></section>"), 403)
                 return
-            if not password_matches(form.get("password", "")):
-                attempts.append(now)
-                LOGIN_FAILURES[ip] = attempts
-                self.send_html(page("Sign in", '<section class="panel"><h2>Sign-in failed</h2><p>Incorrect password. <a href="/login">Try again</a>.</p></section>'), 401)
-                return
-            LOGIN_FAILURES.pop(ip, None)
             value = session_cookie_value()
             cookie = f"wm_session={value}; Path=/; Max-Age={SESSION_SECONDS}; HttpOnly; SameSite=Strict" + ("; Secure" if COOKIE_SECURE else "")
             self.redirect("/", cookie)
@@ -301,8 +276,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    if not ADMIN_PASSWORD_HASH or not SESSION_SECRET or not RCON_PASSWORD:
-        raise SystemExit("Missing required environment variables. See README.md.")
+    if not SESSION_SECRET or not RCON_PASSWORD:
+        raise SystemExit("Missing SESSION_SECRET or RCON_PASSWORD. See README.md.")
     if HOST not in {"127.0.0.1", "::1", "localhost", "0.0.0.0"}:
         raise SystemExit("APP_HOST must be 127.0.0.1, ::1, localhost, or 0.0.0.0.")
     server = ThreadingHTTPServer((HOST, PORT), Handler)
