@@ -2,9 +2,9 @@
 
 ## Network boundary
 
-- The HTTP service binds only to loopback (\`127.0.0.1\` by default).
+- The HTTP service binds to `0.0.0.0` by default (all IPv4 interfaces). Host firewall rules must restrict TCP 8765 to trusted LAN and/or tailnet clients.
 - Tailscale Serve is the intended private HTTPS ingress.
-- Do not use Tailscale Funnel, a public reverse proxy, router port forwarding, or a LAN bind.
+- Do not use Tailscale Funnel, a public reverse proxy, or router port forwarding. A LAN bind is intentional, but must be firewall-restricted.
 - RCON remains a local server-control interface and must never be exposed publicly.
 
 ## Authentication and request protection
