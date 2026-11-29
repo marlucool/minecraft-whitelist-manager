@@ -181,11 +181,19 @@ class Handler(BaseHTTPRequestHandler):
         return {key: values[-1] for key, values in parse_qs(raw, keep_blank_values=True).items()}
 
     def origin_is_same(self) -> bool:
+        # Browsers normally send Origin on POST, but some clients omit it for
+        # same-origin form submissions. Fall back to Referer while still
+        # requiring an exact scheme + host match.
         origin = self.headers.get("Origin")
-        if not origin:
-            return False
-        parsed = urlsplit(origin)
-        return parsed.netloc.lower() == self.headers.get("Host", "").lower() and parsed.scheme in {"https", "http"}
+        if origin:
+            parsed = urlsplit(origin)
+        else:
+            referer = self.headers.get("Referer")
+            if not referer:
+                return False
+            parsed = urlsplit(referer)
+        host = self.headers.get("Host", "").lower()
+        return parsed.netloc.lower() == host and parsed.scheme in {"https", "http"}
 
     def authorized_post(self, form: dict[str, str], session: str) -> bool:
         return self.origin_is_same() and hmac.compare_digest(form.get("csrf", ""), csrf_for_session(session))
