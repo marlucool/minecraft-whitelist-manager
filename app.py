@@ -18,7 +18,7 @@ import time
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 
 HOST = os.getenv("APP_HOST", "127.0.0.1")
@@ -33,6 +33,10 @@ SESSION_SECONDS = 8 * 60 * 60
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 MAX_BODY = 8192
 NAME_RE = re.compile(r"^[A-Za-z0-9 _.-]{1,32}$")
+UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+BEDROCK_UUID_PREFIX = "00000000-0000-0000-0009-"
+VERIFY_TIMEOUT_SECONDS = 6.0
+VERIFY_POLL_INTERVAL_SECONDS = 0.2
 # RCON mutations share Floodgate whitelist state; do not overlap them.
 RCON_LOCK = threading.Lock()
 
@@ -104,8 +108,8 @@ def rcon_read(sock: socket.socket) -> tuple[int, int, str]:
 
 
 def run_fwhitelist(action: str, gamertag: str) -> str:
-    if action not in {"add", "remove"} or not NAME_RE.fullmatch(gamertag):
-        raise ValueError("Enter a gamertag using letters, numbers, spaces, dots, underscores or hyphens (up to 32 characters).")
+    if action not in {"add", "remove"} or not (NAME_RE.fullmatch(gamertag) or UUID_RE.fullmatch(gamertag)):
+        raise ValueError("Enter a valid Bedrock gamertag or whitelist UUID.")
     # The allow-list above excludes quotes, backslashes, semicolons and command separators.
     command = f'fwhitelist {action} "{gamertag}"'
     with socket.create_connection((RCON_HOST, RCON_PORT), timeout=5) as sock:
@@ -120,7 +124,7 @@ def run_fwhitelist(action: str, gamertag: str) -> str:
         response_id, _, response = rcon_read(sock)
         if response_id != 2:
             raise RuntimeError("Unexpected RCON command response.")
-        return response.strip() or "Command sent."
+        return response.strip()
 
 
 def run_fwhitelist_serialized(action: str, gamertag: str) -> str:
