@@ -98,6 +98,66 @@ class PageTests(unittest.TestCase):
         self.assertIn("Removing…", rendered)
 
 
+class WhitelistChangeTests(unittest.TestCase):
+    entry = {
+        "name": ".KMARLUDABEST",
+        "uuid": "00000000-0000-0000-0009-01f64635cf05",
+    }
+
+    def test_finds_bedrock_entry_by_gamertag_without_prefix(self):
+        self.assertEqual(app.find_bedrock_entry([self.entry], "KMARLUDABEST"), self.entry)
+
+    def test_finds_bedrock_entry_by_uuid(self):
+        self.assertEqual(
+            app.find_bedrock_entry([self.entry], self.entry["uuid"]),
+            self.entry,
+        )
+
+    def test_ignores_java_entry_with_same_name(self):
+        java_entry = {"name": ".KMARLUDABEST", "uuid": "12345678-1234-1234-1234-123456789abc"}
+        self.assertIsNone(app.find_bedrock_entry([java_entry], "KMARLUDABEST"))
+
+    def test_add_reports_success_only_after_file_contains_player(self):
+        with patch.object(app, "read_whitelist", side_effect=[[], [self.entry]]):
+            with patch.object(app, "run_fwhitelist", return_value=""):
+                status, message = app.change_whitelist("add", "KMARLUDABEST", timeout=0)
+        self.assertEqual(status, "success")
+        self.assertIn(".KMARLUDABEST", message)
+
+    def test_add_reports_error_if_file_does_not_change(self):
+        with patch.object(app, "read_whitelist", return_value=[]):
+            with patch.object(app, "run_fwhitelist", return_value=""):
+                status, message = app.change_whitelist("add", "KMARLUDABEST", timeout=0)
+        self.assertEqual(status, "error")
+        self.assertIn("did not add", message)
+
+    def test_remove_uses_uuid_and_verifies_file_change(self):
+        with patch.object(app, "read_whitelist", side_effect=[[self.entry], []]):
+            with patch.object(app, "run_fwhitelist", return_value="") as command:
+                status, message = app.change_whitelist("remove", self.entry["uuid"], timeout=0)
+        command.assert_called_once_with("remove", self.entry["uuid"])
+        self.assertEqual(status, "success")
+        self.assertIn("Removed .KMARLUDABEST", message)
+
+    def test_already_whitelisted_is_reported_without_running_command(self):
+        with patch.object(app, "read_whitelist", return_value=[self.entry]):
+            with patch.object(app, "run_fwhitelist") as command:
+                status, message = app.change_whitelist("add", "KMARLUDABEST")
+        command.assert_not_called()
+        self.assertEqual(status, "info")
+        self.assertIn("already on the whitelist", message)
+
+    def test_explicit_floodgate_lookup_error_is_shown(self):
+        error = "We were unable to find any existing account with the given username."
+        with patch.object(app, "read_whitelist", return_value=[]):
+            with patch.object(app, "run_fwhitelist", return_value=error):
+                status, message = app.change_whitelist("add", "KMARLUDABEST")
+        self.assertEqual(status, "error")
+        self.assertEqual(message, error)
+
+
+
+
 class ValidationTests(unittest.TestCase):
     def test_gamertag_validation(self):
         for valid in ("KMARLUDABEST", "NEONcat090", "Player Name", "Player_2", "name-1."):
