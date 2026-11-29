@@ -1,5 +1,7 @@
 import os
 import socket
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -49,6 +51,42 @@ class AuthTests(unittest.TestCase):
         with patch.object(app, "SESSION_SECRET", self.secret):
             token = app.session_cookie_value()
             self.assertFalse(app.valid_session(token + "x"))
+
+
+class SerializationTests(unittest.TestCase):
+    def test_whitelist_mutations_are_serialized(self):
+        guard = threading.Lock()
+        metrics = {"active": 0, "maximum": 0, "calls": 0}
+        start_together = threading.Barrier(3)
+
+        def fake_rcon(action, gamertag):
+            with guard:
+                metrics["active"] += 1
+                metrics["maximum"] = max(metrics["maximum"], metrics["active"])
+            time.sleep(0.03)
+            with guard:
+                metrics["active"] -= 1
+                metrics["calls"] += 1
+            return "ok"
+
+        def worker(action, gamertag):
+            start_together.wait()
+            app.run_fwhitelist_serialized(action, gamertag)
+
+        with patch.object(app, "run_fwhitelist", side_effect=fake_rcon):
+            threads = [
+                threading.Thread(target=worker, args=("add", "PlayerOne")),
+                threading.Thread(target=worker, args=("add", "PlayerTwo")),
+            ]
+            for thread in threads:
+                thread.start()
+            start_together.wait()
+            for thread in threads:
+                thread.join(timeout=2)
+                self.assertFalse(thread.is_alive(), "RCON operation did not finish")
+
+        self.assertEqual(metrics["calls"], 2)
+        self.assertEqual(metrics["maximum"], 1)
 
 
 class ValidationTests(unittest.TestCase):
