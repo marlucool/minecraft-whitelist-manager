@@ -258,7 +258,7 @@ h1{{font-size:25px;margin:0}}h2{{font-size:17px;margin:0 0 14px}}p{{color:var(--
 label{{display:block;font-weight:600;margin:12px 0 6px}}input{{width:100%;padding:12px 13px;border-radius:9px;border:1px solid var(--line);background:#0e141c;color:var(--text);font:inherit}}
 button{{border:0;border-radius:9px;padding:11px 16px;background:var(--accent);color:#102019;font-weight:700;font:inherit;cursor:pointer}}button.secondary{{background:var(--panel2);color:var(--text);border:1px solid var(--line)}}button.danger{{background:#532c32;color:#ffe6e6}}
 .actions{{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}}.player{{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}}.player:last-child{{border:0}}
-.small{{font-size:12px;color:var(--muted)}}.notice{{background:var(--panel2);border:1px solid var(--line);padding:12px 14px;border-radius:9px;margin:12px 0}}.error{{border-color:#74434a;color:#ffd0d0}}.success{{border-color:#38634e;color:#c5f4d8}}
+.small{{font-size:12px;color:var(--muted)}}.notice{{border:1px solid var(--line);padding:12px 14px;border-radius:9px;margin:12px 0;font-weight:600}}.notice.success{{background:#173126;border-color:#38634e;color:#c5f4d8}}.notice.error{{background:#351e24;border-color:#74434a;color:#ffd0d0}}.notice.info{{background:var(--panel2);color:var(--text)}}button:disabled{{opacity:.65;cursor:wait}}
 a{{color:var(--accent)}}form.inline{{margin:0}}.tag{{color:var(--muted);font-size:12px}}@media(max-width:520px){{main{{margin:24px auto}}.panel{{padding:17px}}header{{align-items:flex-start}}}}
 </style></head><body><main>{body}</main>{script}</body></html>"""
     return doc.encode("utf-8")
@@ -363,22 +363,24 @@ class Handler(BaseHTTPRequestHandler):
             players = read_whitelist()
             entries = "".join(
                 f'<div class="player"><div><strong>{html.escape(player["name"])}</strong><div class="small">{html.escape(player["uuid"])}</div></div>'
-                f'<form class="inline" method="post" action="/remove"><input type="hidden" name="csrf" value="{csrf_for_session(session)}"><input type="hidden" name="gamertag" value="{html.escape(player["name"], quote=True)}"><button class="danger" type="submit">Remove</button></form></div>'
+                f'<form class="inline" method="post" action="/remove"><input type="hidden" name="csrf" value="{csrf_for_session(session)}"><input type="hidden" name="gamertag" value="{html.escape(player["uuid"], quote=True)}"><button class="danger" type="submit">Remove</button></form></div>'
                 for player in players
             ) or '<p>No entries found in whitelist.json.</p>'
             notice = ""
-            query = urlsplit(self.path).query
-            if "message=" in query:
-                from urllib.parse import parse_qs
-                msg = parse_qs(query).get("message", [""])[0]
-                notice = f'<div class="notice success">{html.escape(msg)}</div>'
+            query = parse_qs(urlsplit(self.path).query)
+            if "message" in query:
+                msg = query.get("message", [""])[0]
+                status = query.get("status", ["info"])[0]
+                if status not in {"success", "info", "error"}:
+                    status = "info"
+                notice = f'<div class="notice {status}" role="status">{html.escape(msg)}</div>'
             body = f"""
 <header><h1>Minecraft Admin</h1><a href="/logout">Sign out</a></header>
 {notice}
 <section class="panel"><h2>Add Bedrock player</h2><p>Enter the player's exact Xbox/Microsoft gamertag. Floodgate handles its own username prefix.</p>
 <form method="post" action="/add"><input type="hidden" name="csrf" value="{csrf_for_session(session)}">
 <label for="gamertag">Gamertag</label><input id="gamertag" name="gamertag" maxlength="32" autocomplete="off" placeholder="Player gamertag" required>
-<div class="actions"><button type="submit">Add to whitelist</button></div><p class="small">Wait for the page to reload before submitting the next player.</p></form></section>
+<div class="actions"><button type="submit">Add to whitelist</button></div><p class="small">The manager checks whitelist.json before reporting success. You do not need to refresh manually.</p></form></section>
 <section class="panel"><h2>Current whitelist <span class="tag">({len(players)})</span></h2>{entries}
 <p class="small">List is read from the server's whitelist.json. Changes are sent to Floodgate over local RCON.</p></section>"""
             script_nonce = secrets.token_urlsafe(18)
