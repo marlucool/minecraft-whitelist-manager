@@ -37,6 +37,14 @@ class AuthTests(unittest.TestCase):
         }
         self.assertTrue(handler.origin_is_same())
 
+    def test_login_challenge_round_trip(self):
+        with patch.object(app, "SESSION_SECRET", self.secret):
+            challenge = app.login_challenge_value()
+            self.assertTrue(app.valid_login_challenge(challenge, challenge))
+            self.assertFalse(app.valid_login_challenge(challenge, challenge + "x"))
+            self.assertFalse(app.valid_login_challenge("", challenge))
+            self.assertFalse(app.valid_login_challenge(challenge, ""))
+
     def test_session_tampering_is_rejected(self):
         with patch.object(app, "SESSION_SECRET", self.secret):
             token = app.session_cookie_value()
