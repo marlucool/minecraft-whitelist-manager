@@ -12,11 +12,11 @@
 - No website password: clicking **Enter** creates a session.
 - Network reachability is the access control. Anyone on a network allowed to reach TCP 8765 can manage the whitelist; restrict LAN access to trusted devices and use Tailscale ACLs for tailnet access.
 - Session tokens are signed with an independent random secret and expire after eight hours.
-- Session cookies are HttpOnly, SameSite=Strict, and Secure by default.
+- Session cookies are HttpOnly and SameSite=Strict. Secure-cookie mode is disabled by default so trusted LAN HTTP sessions work; use HTTPS where possible.
 - Authenticated state-changing POST requests require a session-bound CSRF token and same-origin Origin header.
 - Responses set no-store, no-sniff, frame denial, referrer policy, and a restrictive content security policy.
 
-Use a unique password of at least 14 characters. Keep \`/etc/minecraft-whitelist-manager.env\` root-owned and mode 0600. Do not put secrets in Git, shell history, screenshots, chat messages, or issue reports.
+Keep `\\`/etc/minecraft-whitelist-manager.env\\`` root-owned and mode 0600. Do not put the RCON secret in Git, shell history, screenshots, chat messages, or issue reports.
 
 ## Least privilege
 
@@ -35,7 +35,6 @@ The application exposes only two game commands: Floodgate \`fwhitelist add\` and
 ## Known limitations
 
 - Single shared administrator account; no per-user audit identities.
-- Login throttling is in-memory and resets when the service restarts.
 - No MFA is implemented; tailnet membership and ACLs are part of the security boundary.
 - The app uses Python's built-in HTTP server behind Tailscale Serve. Do not expose it directly to untrusted networks.
 - The whitelist display reads \`whitelist.json\`; it does not query a separate player database.
