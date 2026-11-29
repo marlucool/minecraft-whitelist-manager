@@ -25,7 +25,7 @@ Run as root on the Proxmox host (adjust `MINECRAFT_DIR` if your server is elsewh
 ```bash
 git clone https://github.com/marlucool/minecraft-whitelist-manager.git /opt/minecraft-whitelist-manager
 cd /opt/minecraft-whitelist-manager
-sudo ./install.sh
+sudo bash ./install.sh
 ```
 
 The installer creates a dedicated service account, installs the app under `/opt`, creates a protected environment file, and registers a systemd service. It prompts for the admin password and RCON password; neither is stored in Git.
