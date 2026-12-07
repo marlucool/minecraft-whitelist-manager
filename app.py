@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import base64
 import hashlib
 import hmac
@@ -14,8 +15,11 @@ import os
 import re
 import secrets
 import select
+import signal
 import socket
+import ssl
 import struct
+import sys
 import threading
 import time
 from http import HTTPStatus
@@ -23,24 +27,133 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
-HOST = os.getenv("APP_HOST", "127.0.0.1")
-PORT = int(os.getenv("APP_PORT", "8765"))
-SESSION_SECRET = os.getenv("SESSION_SECRET", "")
-COOKIE_SECURE = os.getenv("COOKIE_SECURE", "true").lower() in {"1", "true", "yes"}
-RCON_HOST = os.getenv("RCON_HOST", "127.0.0.1")
-RCON_PORT = int(os.getenv("RCON_PORT", "25575"))
-RCON_PASSWORD = os.getenv("RCON_PASSWORD", "")
-WHITELIST_FILE = os.getenv("WHITELIST_FILE", "/tank/minecraft/whitelist.json")
-# Pending additions are stored next to the app when it runs outside systemd and
-# in the service's state directory when the installer sets it up.
-DEFAULT_PENDING_FILE = (
-    "/var/lib/minecraft-whitelist-manager/pending.json"
-    if os.name != "nt"
-    else os.path.join(os.path.dirname(os.path.abspath(__file__)), "pending.json")
+
+def parse_config_file(path: str) -> dict[str, str]:
+    """Read a key=value settings file.
+
+    Blank lines and # comments are ignored, an optional "export " prefix is
+    accepted and values may be wrapped in single or double quotes.
+    """
+    values: dict[str, str] = {}
+    try:
+        # utf-8-sig also accepts a byte order mark, which Windows editors add.
+        with open(path, encoding="utf-8-sig") as handle:
+            lines = handle.readlines()
+    except OSError:
+        return values
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("export "):
+            stripped = stripped[len("export ") :].strip()
+        if "=" not in stripped:
+            continue
+        key, _, raw = stripped.partition("=")
+        key = key.strip()
+        if not key:
+            continue
+        value = raw.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+            value = value[1:-1]
+            if value[:1] == '"':
+                value = value.replace("\\n", "\n").replace('\\"', '"').replace("\\\\", "\\")
+        values[key] = value
+    return values
+
+
+def apply_config_file(path: str) -> list[str]:
+    """Apply file settings; real environment variables always win."""
+    applied: list[str] = []
+    for key, value in parse_config_file(path).items():
+        if key not in os.environ:
+            os.environ[key] = value
+            applied.append(key)
+    return applied
+
+
+def default_config_path() -> str:
+    """A config.env next to app.py is picked up automatically."""
+    candidate = os.path.join(APP_DIR, "config.env")
+    return candidate if os.path.isfile(candidate) else ""
+
+
+def config_path_from_argv(argv: list[str]) -> str:
+    """Find --config before the settings are read, so it can be applied early."""
+    for index, item in enumerate(argv):
+        if item == "--config" and index + 1 < len(argv):
+            return argv[index + 1]
+        if item.startswith("--config="):
+            return item.split("=", 1)[1]
+    return ""
+
+
+def env_flag(name: str, default: bool = True) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() not in {"0", "false", "no", "off", ""}
+
+
+def env_int(name: str, default: int, invalid: int | None = None) -> int:
+    """Read an integer setting.
+
+    An empty value uses the default. A value that is not a number becomes
+    `invalid` when one is given, so the preflight check can report it.
+    """
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default if invalid is None else invalid
+
+
+def env_float(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def first_existing(paths: list[str]) -> str:
+    for path in paths:
+        if path and os.path.isfile(path):
+            return path
+    return ""
+
+
+def default_pending_path() -> str:
+    """Per-platform location for the pending-additions file."""
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        directory = os.path.join(base, "minecraft-whitelist-manager")
+    elif sys.platform == "darwin":
+        directory = os.path.join(
+            os.path.expanduser("~"), "Library", "Application Support", "minecraft-whitelist-manager"
+        )
+    else:
+        # Matches the systemd StateDirectory used by install.sh.
+        directory = "/var/lib/minecraft-whitelist-manager"
+    return os.path.join(directory, "pending.json")
+
+
+# Settings may come from the environment or from a settings file. The file is
+# only applied for keys that are not already present in the environment, so a
+# systemd EnvironmentFile or a Docker environment always takes precedence.
+STARTUP_CONFIG = (
+    config_path_from_argv(sys.argv[1:]) or os.getenv("CONFIG_FILE", "") or default_config_path()
 )
-PENDING_FILE = os.getenv("PENDING_FILE", DEFAULT_PENDING_FILE)
-PENDING_RETRY_SECONDS = max(5.0, float(os.getenv("PENDING_RETRY_SECONDS", "20")))
+if STARTUP_CONFIG:
+    apply_config_file(STARTUP_CONFIG)
+
+
 SESSION_SECONDS = 8 * 60 * 60
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 MAX_BODY = 8192
@@ -48,24 +161,66 @@ NAME_RE = re.compile(r"^[A-Za-z0-9 _.-]{1,32}$")
 JAVA_NAME_RE = re.compile(r"^[A-Za-z0-9_]{3,16}$")
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
 BEDROCK_UUID_PREFIX = "00000000-0000-0000-0009-"
-# Floodgate prepends this to Bedrock usernames (config.yml username-prefix).
-FLOODGATE_USERNAME_PREFIX = os.getenv("FLOODGATE_USERNAME_PREFIX", ".")
-VERIFY_TIMEOUT_SECONDS = float(os.getenv("VERIFY_TIMEOUT_SECONDS", "6"))
 VERIFY_POLL_INTERVAL_SECONDS = 0.2
 RCON_IDLE_TIMEOUT_SECONDS = 0.15
-RCON_LOCK_TIMEOUT_SECONDS = float(os.getenv("RCON_LOCK_TIMEOUT_SECONDS", "10"))
 FLASH_SECONDS = 60
-MAX_THREADS = max(1, int(os.getenv("MAX_THREADS", "32")))
 REQUEST_TIMEOUT_SECONDS = 15
 LOOPBACK_ADDRESSES = {"127.0.0.1", "::1"}
-# Optional allowlist hardening against DNS rebinding. Entries may be hostnames
-# or host:port pairs. When empty, the defaults below are used.
-ALLOWED_HOSTS = {value.strip().lower() for value in os.getenv("ALLOWED_HOSTS", "").split(",") if value.strip()}
-# When set, only requests proxied from loopback with a matching
-# Tailscale-User-Login header (Tailscale Serve) are accepted.
-ALLOWED_TAILSCALE_USERS = {
-    value.strip().lower() for value in os.getenv("ALLOWED_TAILSCALE_USERS", "").split(",") if value.strip()
-}
+
+
+def reload_settings_from_environment() -> None:
+    """(Re)read every setting from the environment.
+
+    This runs once at import time and again after a settings file has been
+    applied, so a file passed with --config is picked up as well.
+    """
+    global HOST, PORT, SESSION_SECRET, COOKIE_SECURE, RCON_HOST, RCON_PORT
+    global RCON_PASSWORD, WHITELIST_FILE, PENDING_FILE, PENDING_RETRY_SECONDS
+    global FLOODGATE_USERNAME_PREFIX, VERIFY_TIMEOUT_SECONDS, RCON_LOCK_TIMEOUT_SECONDS
+    global MAX_THREADS, ALLOWED_HOSTS, ALLOWED_TAILSCALE_USERS
+    global ENABLE_BEDROCK, ENABLE_JAVA, TLS_CERT, TLS_KEY
+
+    HOST = os.getenv("APP_HOST", "127.0.0.1")
+    PORT = env_int("APP_PORT", 8765, invalid=0)
+    SESSION_SECRET = os.getenv("SESSION_SECRET", "")
+    COOKIE_SECURE = env_flag("COOKIE_SECURE")
+    RCON_HOST = os.getenv("RCON_HOST", "127.0.0.1")
+    RCON_PORT = env_int("RCON_PORT", 25575, invalid=0)
+    RCON_PASSWORD = os.getenv("RCON_PASSWORD", "")
+    WHITELIST_FILE = os.getenv("WHITELIST_FILE") or first_existing(
+        [os.path.join(os.getcwd(), "whitelist.json"), "/tank/minecraft/whitelist.json"]
+    ) or "whitelist.json"
+    # Pending additions are stored in the service state directory when the
+    # installer sets it up and in a per-platform default otherwise.
+    PENDING_FILE = os.getenv("PENDING_FILE") or default_pending_path()
+    PENDING_RETRY_SECONDS = max(5.0, env_float("PENDING_RETRY_SECONDS", 20.0))
+    # Floodgate prepends this to Bedrock usernames (config.yml username-prefix).
+    FLOODGATE_USERNAME_PREFIX = os.getenv("FLOODGATE_USERNAME_PREFIX", ".")
+    VERIFY_TIMEOUT_SECONDS = env_float("VERIFY_TIMEOUT_SECONDS", 6.0)
+    RCON_LOCK_TIMEOUT_SECONDS = env_float("RCON_LOCK_TIMEOUT_SECONDS", 10.0)
+    MAX_THREADS = max(1, env_int("MAX_THREADS", 32))
+    # Optional allowlist hardening against DNS rebinding. Entries may be hostnames
+    # or host:port pairs. When empty, the defaults below are used.
+    ALLOWED_HOSTS = {
+        value.strip().lower() for value in os.getenv("ALLOWED_HOSTS", "").split(",") if value.strip()
+    }
+    # When set, only requests proxied from loopback with a matching
+    # Tailscale-User-Login header (Tailscale Serve) are accepted.
+    ALLOWED_TAILSCALE_USERS = {
+        value.strip().lower()
+        for value in os.getenv("ALLOWED_TAILSCALE_USERS", "").split(",")
+        if value.strip()
+    }
+    # Server features can be switched off so the UI only shows what the target
+    # server actually supports (for example a Java-only server without Floodgate).
+    ENABLE_BEDROCK = env_flag("ENABLE_BEDROCK")
+    ENABLE_JAVA = env_flag("ENABLE_JAVA")
+    # Optional TLS for setups that do not use Tailscale Serve.
+    TLS_CERT = os.getenv("TLS_CERT", "")
+    TLS_KEY = os.getenv("TLS_KEY", "")
+
+
+reload_settings_from_environment()
 # RCON mutations share Floodgate whitelist state; do not overlap them.
 RCON_LOCK = threading.Lock()
 # Pending additions (players Floodgate cannot resolve yet) survive restarts.
@@ -350,6 +505,12 @@ def fwhitelist_error(response: str) -> str | None:
     """Recognise explicit Floodgate errors; an empty RCON reply is not success."""
     message = response.strip()
     lowered = message.casefold()
+    if "unknown command" in lowered or ("fwhitelist" in lowered and "not a valid" in lowered):
+        return (
+            "The server does not know the 'fwhitelist' command. Floodgate is not installed or not "
+            "loaded on this server, so Bedrock players cannot be whitelisted. Install Floodgate, or "
+            "use the Java section if this is a Java-only server."
+        )
     error_markers = (
         "unable to find any existing account",
         "unable to find user in our cache",
@@ -520,6 +681,10 @@ def change_whitelist(
         raise ValueError("Unsupported whitelist operation.")
     if kind not in {"bedrock", "java"}:
         raise ValueError("Unsupported player type.")
+    if kind == "bedrock" and not ENABLE_BEDROCK:
+        raise ValueError("Bedrock whitelisting is disabled (ENABLE_BEDROCK=0).")
+    if kind == "java" and not ENABLE_JAVA:
+        raise ValueError("Java whitelisting is disabled (ENABLE_JAVA=0).")
     if kind == "bedrock":
         validate_identifier(identifier)
     else:
@@ -944,17 +1109,25 @@ class Handler(BaseHTTPRequestHandler):
                 if parsed_flash:
                     flash_status, flash_message = parsed_flash
                     notice = f'<div class="notice {flash_status}" role="status">{html.escape(flash_message)}</div>'
-            body = f"""
-<header><h1>Minecraft Admin</h1>{signout}</header>
-{notice}
+            bedrock_section = ""
+            if ENABLE_BEDROCK:
+                bedrock_section = f"""
 <section class="panel"><h2>Add Bedrock player</h2><p>Enter the player's exact Xbox/Microsoft gamertag. Floodgate handles its own username prefix.</p>
 <form method="post" action="/add"><input type="hidden" name="csrf" value="{csrf_for_session(session)}"><input type="hidden" name="kind" value="bedrock">
 <label for="gamertag">Gamertag or Floodgate UUID</label><input id="gamertag" name="gamertag" maxlength="36" autocomplete="off" placeholder="Gamertag or 00000000-0000-0000-0009-…" required>
-<div class="actions"><button type="submit">Add to whitelist</button></div><p class="small">The manager checks whitelist.json before reporting success. You do not need to refresh manually.</p></form></section>
+<div class="actions"><button type="submit">Add to whitelist</button></div><p class="small">The manager checks whitelist.json before reporting success. You do not need to refresh manually.</p></form></section>"""
+            java_section = ""
+            if ENABLE_JAVA:
+                java_section = f"""
 <section class="panel"><h2>Add Java player</h2><p>Enter the player's Java username (3-16 characters). The server's vanilla <code>whitelist</code> command is used for these.</p>
 <form method="post" action="/add"><input type="hidden" name="csrf" value="{csrf_for_session(session)}"><input type="hidden" name="kind" value="java">
 <label for="java-name">Java username</label><input id="java-name" name="gamertag" maxlength="16" autocomplete="off" placeholder="Steve" pattern="[A-Za-z0-9_]{{3,16}}" required>
-<div class="actions"><button type="submit">Add to whitelist</button></div><p class="small">Java names are matched exactly as the server stores them.</p></form></section>
+<div class="actions"><button type="submit">Add to whitelist</button></div><p class="small">Java names are matched exactly as the server stores them.</p></form></section>"""
+            body = f"""
+<header><h1>Minecraft Admin</h1>{signout}</header>
+{notice}
+{bedrock_section}
+{java_section}
 {pending_section}
 <section class="panel"><h2>Current whitelist <span class="tag">({len(players)})</span></h2>
 <div class="filter"><label for="filter">Filter players</label><input id="filter" type="search" autocomplete="off" placeholder="Type part of a name"></div>{entries}
@@ -1016,6 +1189,12 @@ class Handler(BaseHTTPRequestHandler):
         if kind not in {"bedrock", "java"}:
             self.redirect("/", self.flash_cookie("error", "Unknown player type."))
             return
+        if kind == "bedrock" and not ENABLE_BEDROCK:
+            self.redirect("/", self.flash_cookie("error", "Bedrock whitelisting is disabled (ENABLE_BEDROCK=0)."))
+            return
+        if kind == "java" and not ENABLE_JAVA:
+            self.redirect("/", self.flash_cookie("error", "Java whitelisting is disabled (ENABLE_JAVA=0)."))
+            return
         if path == "/pending/cancel":
             if discard_pending(kind, identifier):
                 message = "Pending entry removed."
@@ -1056,9 +1235,9 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, server_address: tuple[str, int], handler_class: type[BaseHTTPRequestHandler] = Handler, max_threads: int = MAX_THREADS) -> None:
+    def __init__(self, server_address: tuple[str, int], handler_class: type[BaseHTTPRequestHandler] = Handler, max_threads: int | None = None) -> None:
         super().__init__(server_address, handler_class)
-        self._slots = threading.BoundedSemaphore(max_threads)
+        self._slots = threading.BoundedSemaphore(max_threads if max_threads is not None else MAX_THREADS)
 
     def process_request(self, request: socket.socket, client_address: tuple[str, int]) -> None:
         self._slots.acquire()
@@ -1079,19 +1258,155 @@ class IPv6ThreadingHTTPServer(BoundedThreadingHTTPServer):
     address_family = socket.AF_INET6
 
 
-def main() -> None:
-    if not SESSION_SECRET or not RCON_PASSWORD:
-        raise SystemExit("Missing SESSION_SECRET or RCON_PASSWORD. See README.md.")
+def build_argument_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="minecraft-whitelist-manager",
+        description="Private web UI for a Minecraft server whitelist.",
+    )
+    parser.add_argument("--config", metavar="PATH", help="read settings from a key=value file")
+    parser.add_argument("--host", metavar="ADDRESS", help="bind address (default APP_HOST)")
+    parser.add_argument("--port", metavar="PORT", type=int, help="listen port (default APP_PORT)")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="run the preflight checks (settings, whitelist file, RCON) and exit",
+    )
+    return parser
+
+
+def preflight_problems() -> list[str]:
+    """Everything that would stop the app from working, as readable messages."""
+    problems: list[str] = []
+    if not SESSION_SECRET:
+        problems.append("SESSION_SECRET is missing. Generate one with: python -c \"import secrets; print(secrets.token_urlsafe(48))\"")
+    if not RCON_PASSWORD:
+        problems.append("RCON_PASSWORD is missing.")
     if not 1 <= PORT <= 65535:
-        raise SystemExit("APP_PORT must be between 1 and 65535.")
-    if HOST not in {"127.0.0.1", "::1", "localhost", "0.0.0.0"}:
-        raise SystemExit("APP_HOST must be 127.0.0.1, ::1, localhost, or 0.0.0.0.")
+        problems.append(
+            f"APP_PORT must be a number between 1 and 65535 (current value: {os.getenv('APP_PORT', PORT)!r})."
+        )
+    if not 1 <= RCON_PORT <= 65535:
+        problems.append(
+            f"RCON_PORT must be a number between 1 and 65535 (current value: {os.getenv('RCON_PORT', RCON_PORT)!r})."
+        )
+    if HOST not in {"127.0.0.1", "::1", "localhost", "0.0.0.0", "::"}:
+        problems.append("APP_HOST must be 127.0.0.1, ::1, localhost, 0.0.0.0 or ::.")
+    if not ENABLE_BEDROCK and not ENABLE_JAVA:
+        problems.append("ENABLE_BEDROCK and ENABLE_JAVA are both disabled, so there is nothing to manage.")
+    if not os.path.isfile(WHITELIST_FILE):
+        problems.append(f"Whitelist file not found: {WHITELIST_FILE}. Set WHITELIST_FILE in the settings file.")
+    else:
+        try:
+            read_whitelist()
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            problems.append(f"Whitelist file cannot be read: {exc}")
+    if TLS_CERT and not TLS_KEY:
+        problems.append("TLS_CERT is set but TLS_KEY is missing.")
+    if TLS_KEY and not TLS_CERT:
+        problems.append("TLS_KEY is set but TLS_CERT is missing.")
+    return problems
+
+
+def rcon_problem() -> str | None:
+    """Return a message when RCON is unreachable or rejects the password."""
+    try:
+        with socket.create_connection((RCON_HOST, RCON_PORT), timeout=5) as sock:
+            sock.settimeout(5)
+            rcon_packet(sock, 1, 3, RCON_PASSWORD)
+            for _ in range(3):
+                auth_id, auth_type, _ = rcon_read(sock)
+                if auth_id == -1:
+                    return "RCON authentication failed. Check the RCON password."
+                if auth_id == 1 and auth_type == 2:
+                    return None
+            return "Unexpected RCON authentication response."
+    except (OSError, ValueError, struct.error) as exc:
+        return f"Cannot reach RCON at {RCON_HOST}:{RCON_PORT}: {exc}"
+
+
+def pending_directory_problem() -> str | None:
+    """Warn when the pending file cannot be written (pending adds would be lost)."""
+    directory = os.path.dirname(os.path.abspath(PENDING_FILE)) or "."
+    if os.path.isdir(directory):
+        if os.access(directory, os.W_OK):
+            return None
+        return f"The pending directory is not writable: {directory}. Set PENDING_FILE to a writable path."
+    parent = os.path.dirname(directory)
+    if not os.path.isdir(parent) or not os.access(parent, os.W_OK):
+        return f"The pending directory does not exist and cannot be created: {directory}. Set PENDING_FILE to a writable path."
+    return None
+
+
+def main(argv: list[str] | None = None) -> None:
+    global HOST, PORT
+    args = build_argument_parser().parse_args(argv)
+    if args.config:
+        apply_config_file(args.config)
+        # The settings file is applied at import time as well, but a file that
+        # is only known now still has to be read into the settings.
+        reload_settings_from_environment()
+    if args.host:
+        HOST = args.host
+    if args.port is not None:
+        PORT = args.port
+
+    problems = preflight_problems()
+    if args.check:
+        for problem in problems:
+            print(f"ERROR: {problem}", file=sys.stderr)
+        rcon_message = rcon_problem() if not problems else None
+        if rcon_message:
+            print(f"ERROR: {rcon_message}", file=sys.stderr)
+        pending_message = pending_directory_problem()
+        if pending_message:
+            print(f"WARNING: {pending_message}", file=sys.stderr)
+        if problems or rcon_message:
+            raise SystemExit(1)
+        print(f"OK: settings, whitelist file and RCON at {RCON_HOST}:{RCON_PORT} are all usable.")
+        return
+    if problems:
+        raise SystemExit("\n".join(problems))
+
+    pending_message = pending_directory_problem()
+    if pending_message:
+        logging.warning(pending_message)
+    rcon_message = rcon_problem()
+    if rcon_message:
+        logging.warning("%s The app will start, but whitelist changes will fail.", rcon_message)
+
     server_class = IPv6ThreadingHTTPServer if ":" in HOST else BoundedThreadingHTTPServer
     server = server_class((HOST, PORT), Handler)
+    if TLS_CERT and TLS_KEY:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(TLS_CERT, TLS_KEY)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+
+    stop = threading.Event()
+
+    def request_stop(signum: int, frame: object) -> None:
+        logging.info("Received signal %s, shutting down.", signum)
+        stop.set()
+
+    for signal_name in ("SIGINT", "SIGTERM"):
+        handler = getattr(signal, signal_name, None)
+        if handler is not None:
+            try:
+                signal.signal(handler, request_stop)
+            except (OSError, ValueError):
+                pass
+
     PENDING_WAKE.set()
     threading.Thread(target=pending_worker, name="pending-whitelist", daemon=True).start()
-    print(f"Whitelist Manager listening on {HOST}:{PORT}", flush=True)
-    server.serve_forever()
+    scheme = "https" if TLS_CERT and TLS_KEY else "http"
+    print(f"Whitelist Manager listening on {scheme}://{HOST}:{PORT}", flush=True)
+    serving = threading.Thread(target=server.serve_forever, name="http-server", daemon=True)
+    serving.start()
+    try:
+        while not stop.wait(timeout=1):
+            pass
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 if __name__ == "__main__":

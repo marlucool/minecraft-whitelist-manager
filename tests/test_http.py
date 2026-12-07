@@ -269,6 +269,38 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 303)
         self.assertEqual(dict(self.request("GET", "/")[1]).get("Location"), "/login")
 
+    def test_disabled_sections_are_hidden(self):
+        session_cookie = self.login()
+        with patch.object(app, "ENABLE_BEDROCK", False):
+            status, _, body = self.request("GET", "/", cookie=session_cookie)
+            self.assertEqual(status, 200)
+            rendered = body.decode("utf-8")
+            self.assertNotIn("Add Bedrock player", rendered)
+            self.assertIn("Add Java player", rendered)
+
+        with patch.object(app, "ENABLE_JAVA", False):
+            status, _, body = self.request("GET", "/", cookie=session_cookie)
+            rendered = body.decode("utf-8")
+            self.assertNotIn("Add Java player", rendered)
+            self.assertIn("Add Bedrock player", rendered)
+
+    def test_disabled_section_rejects_a_request(self):
+        session_cookie = self.login()
+        csrf = self.csrf_from(session_cookie)
+        with patch.object(app, "ENABLE_BEDROCK", False):
+            status, headers, _ = self.request(
+                "POST",
+                "/add",
+                body=urlencode({"csrf": csrf, "gamertag": "Player", "kind": "bedrock"}),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Origin": f"http://127.0.0.1:{self.port}",
+                },
+                cookie=session_cookie,
+            )
+        self.assertEqual(status, 303)
+        self.assertTrue(self.find_cookie(headers, "wm_flash"))
+
     def test_logout_requires_a_post(self):
         session_cookie = self.login()
 
