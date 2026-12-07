@@ -123,7 +123,7 @@ sudo ss -lntp | grep 8765
 sudo ss -lntp | grep 25575
 ```
 
-Expected listeners: the app on `0.0.0.0:8765` (the installer's default) or `127.0.0.1:8765` if you set `APP_HOST` yourself; RCON on loopback only. Restrict TCP 8765 to trusted LAN/tailnet sources. If RCON listens on all interfaces, correct \`server.properties\`/firewall policy so it is not reachable externally.
+Expected listeners: the app on `0.0.0.0:8765` (the installer's default) or `127.0.0.1:8765` if you set `APP_HOST` yourself; RCON on loopback only. Restrict TCP 8765 to trusted LAN/tailnet sources. If RCON listens on all interfaces, correct `server.properties`/firewall policy so it is not reachable externally.
 
 If the app reports an RCON error, verify the RCON password and port in the protected environment file and confirm Floodgate is loaded. Do not expose RCON to fix connectivity.
 
