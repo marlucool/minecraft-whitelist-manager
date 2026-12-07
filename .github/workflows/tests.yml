@@ -15,11 +15,14 @@ jobs:
       fail-fast: false
       matrix:
         # The oldest Python that is available for each platform. Python 3.9 is
-        # still supported by the app, but actions/setup-python does not ship
-        # it for macOS on Apple Silicon, so macOS starts at 3.10.
+        # still supported by the app, but it is not built for the newest
+        # Ubuntu image and not for macOS on Apple Silicon, so those legs use
+        # an older image or start at 3.10.
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             python-version: "3.9"
+          - os: ubuntu-latest
+            python-version: "3.10"
           - os: ubuntu-latest
             python-version: "3.13"
           - os: windows-latest
@@ -32,8 +35,8 @@ jobs:
             python-version: "3.13"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
       - name: Compile
@@ -44,7 +47,7 @@ jobs:
   installer-checks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check shell installer syntax
         run: bash -n install.sh
       - name: Check shell installer with shellcheck
@@ -58,7 +61,7 @@ jobs:
   powershell-check:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check PowerShell installer syntax
         shell: pwsh
         run: |
@@ -75,6 +78,6 @@ jobs:
   docker-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build the container image
         run: docker build -t minecraft-whitelist-manager:ci .
