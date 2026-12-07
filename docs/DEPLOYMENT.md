@@ -18,7 +18,7 @@ Expected security posture before exposing the game server:
 - Geyser \`auth-type: floodgate\`
 - Floodgate and Geyser successfully loaded after restart
 
-Do not paste or share \`rcon.password\`, Floodgate key files, or the admin password.
+Do not paste or share \`rcon.password\` or Floodgate key files.
 
 ## 2. Back up configuration
 
@@ -40,7 +40,7 @@ cd /opt/minecraft-whitelist-manager
 sudo bash ./install.sh
 \`\`\`
 
-The installer asks only for the existing RCON password and RCON port; there is no website password. Credentials are written to \`/etc/minecraft-whitelist-manager.env\` with mode 0600.
+The installer asks only for the existing RCON password and RCON port; there is no website password. It checks that Python 3.10+ is available and that RCON accepts the supplied credentials before enabling the service. If the Minecraft server is stopped, re-run with \`SKIP_RCON_CHECK=1\`. Credentials are written to \`/etc/minecraft-whitelist-manager.env\` with mode 0600.
 
 The service account is named \`minecraft-whitelist\`. If the Minecraft server uses a \`minecraft\` Unix group, the installer adds the service account to it. Otherwise, grant it read/traverse access to the whitelist path using ACLs, for example:
 
@@ -53,6 +53,8 @@ sudo setfacl -m u:minecraft-whitelist:r-- /tank/minecraft/whitelist.json
 If ACL tools are unavailable, use a dedicated read-only group rather than making the whitelist world-readable.
 
 The manager matches stored Bedrock names using Floodgate's username prefix (`.` by default). If you changed `username-prefix` in Floodgate's `config.yml`, set `FLOODGATE_USERNAME_PREFIX` in `/etc/minecraft-whitelist-manager.env` to the same value and restart the service.
+
+By default the app accepts `Host` values that are loopback, non-public IP literals (LAN and Tailscale), the machine hostname, or `*.ts.net`; this blocks DNS-rebinding attacks. To lock it to specific names, set `ALLOWED_HOSTS` in the environment file (for example `ALLOWED_HOSTS="mine.tailnet.ts.net,192.168.1.22:8765"`). If you publish only through Tailscale Serve, you can additionally set `ALLOWED_TAILSCALE_USERS` to the Tailscale logins allowed to use it; this rejects direct LAN access. Restart the service after changing either value.
 
 ## 4. Verify locally
 

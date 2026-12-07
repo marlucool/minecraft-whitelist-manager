@@ -7,6 +7,7 @@ import base64
 import hashlib
 import hmac
 import html
+import ipaddress
 import json
 import logging
 import os
@@ -39,15 +40,61 @@ UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
 BEDROCK_UUID_PREFIX = "00000000-0000-0000-0009-"
 # Floodgate prepends this to Bedrock usernames (config.yml username-prefix).
 FLOODGATE_USERNAME_PREFIX = os.getenv("FLOODGATE_USERNAME_PREFIX", ".")
-VERIFY_TIMEOUT_SECONDS = 6.0
+VERIFY_TIMEOUT_SECONDS = float(os.getenv("VERIFY_TIMEOUT_SECONDS", "6"))
 VERIFY_POLL_INTERVAL_SECONDS = 0.2
 RCON_IDLE_TIMEOUT_SECONDS = 0.15
+RCON_LOCK_TIMEOUT_SECONDS = float(os.getenv("RCON_LOCK_TIMEOUT_SECONDS", "10"))
 FLASH_SECONDS = 60
-MAX_THREADS = 32
+MAX_THREADS = max(1, int(os.getenv("MAX_THREADS", "32")))
 REQUEST_TIMEOUT_SECONDS = 15
 LOOPBACK_ADDRESSES = {"127.0.0.1", "::1"}
+# Optional allowlist hardening against DNS rebinding. Entries may be hostnames
+# or host:port pairs. When empty, the defaults below are used.
+ALLOWED_HOSTS = {value.strip().lower() for value in os.getenv("ALLOWED_HOSTS", "").split(",") if value.strip()}
+# When set, only requests proxied from loopback with a matching
+# Tailscale-User-Login header (Tailscale Serve) are accepted.
+ALLOWED_TAILSCALE_USERS = {
+    value.strip().lower() for value in os.getenv("ALLOWED_TAILSCALE_USERS", "").split(",") if value.strip()
+}
 # RCON mutations share Floodgate whitelist state; do not overlap them.
 RCON_LOCK = threading.Lock()
+
+
+def normalize_host(value: str) -> str:
+    return value.strip().lower().rstrip(".")
+
+
+def split_host_port(value: str) -> tuple[str, str]:
+    """Split 'host:port', '[::1]:port' or bare host into (host, port)."""
+    host = normalize_host(value)
+    if host.startswith("["):
+        closing = host.find("]")
+        if closing != -1:
+            return host[1:closing], host[closing + 1 :].lstrip(":")
+    elif host.count(":") == 1:
+        name, _, port = host.partition(":")
+        return name, port
+    return host, ""
+
+
+def default_host_allowed(value: str) -> bool:
+    """Accept loopback, non-public IP literals, the machine's hostname and *.ts.net."""
+    host, _ = split_host_port(value)
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        # Non-global includes RFC1918 LANs and Tailscale's 100.64.0.0/10.
+        return not address.is_global
+    if host.endswith(".ts.net"):
+        return True
+    machine = normalize_host(socket.gethostname())
+    return bool(machine) and host == machine
 
 
 def constant_time_equal(left: str, right: str) -> bool:
@@ -257,7 +304,9 @@ def change_whitelist(action: str, identifier: str, timeout: float = VERIFY_TIMEO
         raise ValueError("Unsupported whitelist operation.")
     validate_identifier(identifier)
 
-    with RCON_LOCK:
+    if not RCON_LOCK.acquire(timeout=max(0.0, RCON_LOCK_TIMEOUT_SECONDS)):
+        return "error", "Another whitelist change is still running. Try again in a moment."
+    try:
         before = read_whitelist_with_retry()
         existing = find_bedrock_entry(before, identifier)
         display_name = existing["name"] if existing else identifier
@@ -300,6 +349,8 @@ def change_whitelist(action: str, identifier: str, timeout: float = VERIFY_TIMEO
             )
         detail = f" Floodgate replied: {response}" if response else ""
         return "error", f"Floodgate did not remove {display_name}; the whitelist entry is still present.{detail}"
+    finally:
+        RCON_LOCK.release()
 
 
 def read_whitelist() -> list[dict[str, str]]:
@@ -342,7 +393,8 @@ def player_row(player: dict[str, str], session: str) -> str:
     else:
         action = '<span class="tag">Java entry — manage on the server</span>'
     return (
-        f'<div class="player"><div><strong>{html.escape(player["name"])}</strong>'
+        f'<div class="player" data-name="{html.escape(player["name"], quote=True)}">'
+        f'<div><strong>{html.escape(player["name"])}</strong>'
         f'<div class="small">{html.escape(player["uuid"])}</div></div>{action}</div>'
     )
 
@@ -363,6 +415,16 @@ document.querySelectorAll('form[method="post"]').forEach((form) => {{
     else if (action.endsWith("/logout")) button.textContent = "Signing out…";
   }}, {{ once: true }});
 }});
+const filter = document.getElementById("filter");
+if (filter) {{
+  filter.addEventListener("input", () => {{
+    const query = filter.value.trim().toLocaleLowerCase();
+    document.querySelectorAll(".player").forEach((row) => {{
+      const name = (row.getAttribute("data-name") || "").toLocaleLowerCase();
+      row.hidden = query !== "" && !name.includes(query);
+    }});
+  }});
+}}
 </script>"""
     doc = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -376,7 +438,7 @@ label{{display:block;font-weight:600;margin:12px 0 6px}}input{{width:100%;paddin
 button{{border:0;border-radius:9px;padding:11px 16px;background:var(--accent);color:#102019;font-weight:700;font:inherit;cursor:pointer}}button.secondary{{background:var(--panel2);color:var(--text);border:1px solid var(--line)}}button.danger{{background:#532c32;color:#ffe6e6}}
 .actions{{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}}.player{{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}}.player:last-child{{border:0}}
 .small{{font-size:12px;color:var(--muted)}}.notice{{border:1px solid var(--line);padding:12px 14px;border-radius:9px;margin:12px 0;font-weight:600}}.notice.success{{background:#173126;border-color:#38634e;color:#c5f4d8}}.notice.error{{background:#351e24;border-color:#74434a;color:#ffd0d0}}.notice.info{{background:var(--panel2);color:var(--text)}}button:disabled{{opacity:.65;cursor:wait}}
-a{{color:var(--accent)}}form.inline{{margin:0}}.tag{{color:var(--muted);font-size:12px}}@media(max-width:520px){{main{{margin:24px auto}}.panel{{padding:17px}}header{{align-items:flex-start}}}}
+a{{color:var(--accent)}}form.inline{{margin:0}}.tag{{color:var(--muted);font-size:12px}}.player[hidden]{{display:none}}.filter{{margin:0 0 12px}}@media(max-width:520px){{main{{margin:24px auto}}.panel{{padding:17px}}header{{align-items:flex-start}}}}
 </style></head><body><main>{body}</main>{script}</body></html>"""
     return doc.encode("utf-8")
 
@@ -407,6 +469,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), interest-cohort=()")
         csp = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
         if csp_nonce:
             csp += f"; script-src 'nonce-{csp_nonce}'"
@@ -429,13 +493,14 @@ class Handler(BaseHTTPRequestHandler):
             "; Secure" if COOKIE_SECURE else ""
         )
 
-    def redirect(self, path: str, cookie: str | None = None) -> None:
+    def redirect(self, path: str, cookies: str | list[str] | None = None) -> None:
         self.send_response(HTTPStatus.SEE_OTHER)
         self.send_header("Location", path)
         self.send_header("Content-Length", "0")
         self.send_header("Cache-Control", "no-store")
-        if cookie:
-            self.send_header("Set-Cookie", cookie)
+        if cookies:
+            for cookie in [cookies] if isinstance(cookies, str) else cookies:
+                self.send_header("Set-Cookie", cookie)
         self.end_headers()
 
     def cookies(self) -> SimpleCookie:
@@ -458,15 +523,47 @@ class Handler(BaseHTTPRequestHandler):
         return {key: values[-1] for key, values in parse_qs(raw, keep_blank_values=True).items()}
 
     def request_hosts(self) -> set[str]:
-        hosts = {self.headers.get("Host", "").lower()}
+        hosts = {normalize_host(self.headers.get("Host", ""))}
         # Tailscale Serve proxies from loopback and may rewrite Host. Only a
         # local proxy is trusted to provide X-Forwarded-Host.
         client = getattr(self, "client_address", ("", 0))[0]
         if client in LOOPBACK_ADDRESSES:
             forwarded = self.headers.get("X-Forwarded-Host", "")
             if forwarded:
-                hosts.add(forwarded.split(",")[0].strip().lower())
+                hosts.add(normalize_host(forwarded.split(",")[0]))
         return {host for host in hosts if host}
+
+    def host_is_allowed(self) -> bool:
+        client = getattr(self, "client_address", ("", 0))[0]
+        host = normalize_host(self.headers.get("Host", ""))
+        forwarded = ""
+        if client in LOOPBACK_ADDRESSES:
+            forwarded = normalize_host(self.headers.get("X-Forwarded-Host", "").split(",")[0])
+
+        if ALLOWED_TAILSCALE_USERS:
+            if client not in LOOPBACK_ADDRESSES:
+                return False
+            login = self.headers.get("Tailscale-User-Login", "").strip().lower()
+            if login not in ALLOWED_TAILSCALE_USERS:
+                return False
+
+        candidates = [value for value in (host, forwarded) if value]
+        if not candidates:
+            return False
+        if ALLOWED_HOSTS:
+            for candidate in candidates:
+                bare, _ = split_host_port(candidate)
+                if candidate in ALLOWED_HOSTS or bare in ALLOWED_HOSTS:
+                    return True
+            return False
+        return any(default_host_allowed(candidate) for candidate in candidates)
+
+    def reject_untrusted_host(self) -> bool:
+        """Return True after sending 421 when the Host header is not trusted."""
+        if self.host_is_allowed():
+            return False
+        self.send_text(b"untrusted host", HTTPStatus.MISDIRECTED_REQUEST)
+        return True
 
     def origin_is_same(self) -> bool:
         # Prefer the explicit Origin header. Fetch Metadata is a reliable
@@ -476,7 +573,7 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin:
             parsed = urlsplit(origin)
-            return parsed.netloc.lower() in hosts and parsed.scheme in {"https", "http"}
+            return normalize_host(parsed.netloc) in hosts and parsed.scheme in {"https", "http"}
 
         fetch_site = self.headers.get("Sec-Fetch-Site", "").lower()
         if fetch_site:
@@ -486,12 +583,14 @@ class Handler(BaseHTTPRequestHandler):
         if not referer:
             return False
         parsed = urlsplit(referer)
-        return parsed.netloc.lower() in hosts and parsed.scheme in {"https", "http"}
+        return normalize_host(parsed.netloc) in hosts and parsed.scheme in {"https", "http"}
 
     def authorized_post(self, form: dict[str, str], session: str) -> bool:
         return self.origin_is_same() and constant_time_equal(form.get("csrf", ""), csrf_for_session(session))
 
     def do_GET(self) -> None:
+        if self.reject_untrusted_host():
+            return
         path = urlsplit(self.path).path
         if path == "/healthz":
             try:
@@ -507,13 +606,19 @@ class Handler(BaseHTTPRequestHandler):
             self.redirect("/")
             return
         session = self.session()
-        if path == "/login" and not session:
+        if path == "/login":
+            if session:
+                self.redirect("/")
+                return
             challenge = login_challenge_value()
             cookie = f"wm_login={challenge}; Path=/login; Max-Age=300; HttpOnly; SameSite=Strict" + ("; Secure" if COOKIE_SECURE else "")
             self.send_html(page("Enter", f"""
 <header><h1>Minecraft Admin</h1><span class="tag">PRIVATE NETWORK</span></header>
 <section class="panel"><h2>Welcome</h2><p>Access is controlled by your LAN and Tailscale network. Anyone who can reach this page can manage the whitelist.</p>
 <form method="post" action="/login"><input type="hidden" name="challenge" value="{challenge}"><div class="actions"><button type="submit">Enter</button></div></form></section>"""), headers=[("Set-Cookie", cookie)])
+            return
+        if path != "/":
+            self.send_html(page("Not found", "<header><h1>Minecraft Admin</h1></header><section class='panel'><h2>Page not found</h2></section>"), 404)
             return
         if not session:
             self.redirect("/login")
@@ -548,7 +653,8 @@ class Handler(BaseHTTPRequestHandler):
 <form method="post" action="/add"><input type="hidden" name="csrf" value="{csrf_for_session(session)}">
 <label for="gamertag">Gamertag or Floodgate UUID</label><input id="gamertag" name="gamertag" maxlength="36" autocomplete="off" placeholder="Gamertag or 00000000-0000-0000-0009-…" required>
 <div class="actions"><button type="submit">Add to whitelist</button></div><p class="small">The manager checks whitelist.json before reporting success. You do not need to refresh manually.</p></form></section>
-<section class="panel"><h2>Current whitelist <span class="tag">({len(players)})</span></h2>{entries}
+<section class="panel"><h2>Current whitelist <span class="tag">({len(players)})</span></h2>
+<div class="filter"><label for="filter">Filter players</label><input id="filter" type="search" autocomplete="off" placeholder="Type part of a name"></div>{entries}
 <p class="small">List is read from the server's whitelist.json. Changes are sent to Floodgate over local RCON.</p></section>"""
             script_nonce = secrets.token_urlsafe(18)
             self.send_html(page("Whitelist", body, script_nonce), csp_nonce=script_nonce, headers=headers)
@@ -557,11 +663,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_html(page("Whitelist unavailable", f'<header><h1>Minecraft Admin</h1>{signout}</header><section class="panel"><h2>Cannot read whitelist</h2><p>Check the configured whitelist path and service-account read permissions. Details are in the service journal.</p></section>'), 500)
 
     def do_POST(self) -> None:
+        if self.reject_untrusted_host():
+            return
         path = urlsplit(self.path).path
         try:
             form = self.form_data()
         except (ValueError, UnicodeDecodeError):
             self.send_html(page("Invalid request", "<section class='panel'><h2>Invalid request</h2></section>"), 400)
+            return
+
+        if path not in {"/login", "/logout", "/add", "/remove"}:
+            self.send_html(page("Not found", "<header><h1>Minecraft Admin</h1></header><section class='panel'><h2>Page not found</h2></section>"), 404)
             return
 
         if path == "/login":
@@ -575,12 +687,7 @@ class Handler(BaseHTTPRequestHandler):
             value = session_cookie_value()
             cookie = f"wm_session={value}; Path=/; Max-Age={SESSION_SECONDS}; HttpOnly; SameSite=Strict" + ("; Secure" if COOKIE_SECURE else "")
             clear_login = "wm_login=; Path=/login; Max-Age=0; HttpOnly; SameSite=Strict" + ("; Secure" if COOKIE_SECURE else "")
-            self.send_response(HTTPStatus.SEE_OTHER)
-            self.send_header("Location", "/")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Set-Cookie", cookie)
-            self.send_header("Set-Cookie", clear_login)
-            self.end_headers()
+            self.redirect("/", [cookie, clear_login])
             return
 
         session = self.session()
@@ -611,6 +718,8 @@ class Handler(BaseHTTPRequestHandler):
             self.redirect("/", self.flash_cookie("error", str(exc)))
 
     def do_HEAD(self) -> None:
+        if self.reject_untrusted_host():
+            return
         path = urlsplit(self.path).path
         if path != "/healthz":
             self.send_response(HTTPStatus.METHOD_NOT_ALLOWED)
@@ -652,6 +761,10 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
             self._slots.release()
 
 
+class IPv6ThreadingHTTPServer(BoundedThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
 def main() -> None:
     if not SESSION_SECRET or not RCON_PASSWORD:
         raise SystemExit("Missing SESSION_SECRET or RCON_PASSWORD. See README.md.")
@@ -659,7 +772,8 @@ def main() -> None:
         raise SystemExit("APP_PORT must be between 1 and 65535.")
     if HOST not in {"127.0.0.1", "::1", "localhost", "0.0.0.0"}:
         raise SystemExit("APP_HOST must be 127.0.0.1, ::1, localhost, or 0.0.0.0.")
-    server = BoundedThreadingHTTPServer((HOST, PORT), Handler)
+    server_class = IPv6ThreadingHTTPServer if ":" in HOST else BoundedThreadingHTTPServer
+    server = server_class((HOST, PORT), Handler)
     print(f"Whitelist Manager listening on {HOST}:{PORT}", flush=True)
     server.serve_forever()
 

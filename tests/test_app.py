@@ -266,6 +266,18 @@ class WhitelistChangeTests(unittest.TestCase):
         command.assert_not_called()
 
 
+class LockTimeoutTests(unittest.TestCase):
+    def test_reports_busy_instead_of_waiting_forever(self):
+        app.RCON_LOCK.acquire()
+        try:
+            with patch.object(app, "RCON_LOCK_TIMEOUT_SECONDS", 0.01):
+                status, message = app.change_whitelist("add", "Player", timeout=0)
+        finally:
+            app.RCON_LOCK.release()
+        self.assertEqual(status, "error")
+        self.assertIn("try again", message.casefold())
+
+
 class ReadRetryTests(unittest.TestCase):
     def test_retries_transient_parse_errors(self):
         with patch.object(app, "read_whitelist", side_effect=[ValueError("busy"), []]):

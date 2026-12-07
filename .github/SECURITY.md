@@ -15,7 +15,9 @@
 - Session cookies are HttpOnly and SameSite=Strict. The app enables Secure-cookie mode by default; the installer disables it so trusted LAN HTTP sessions work. Use HTTPS where possible.
 - Authenticated state-changing POST requests require a session-bound CSRF token and same-origin Origin header. Sign-out is a POST; a GET to `/logout` does not change state.
 - `X-Forwarded-Host` is honoured only when the request comes from loopback (Tailscale Serve), so a direct client cannot spoof its origin.
-- Responses set no-store, no-sniff, frame denial, referrer policy, and a restrictive content security policy. Query strings are stripped from request logs so gamertags never reach the journal.
+- Requests whose `Host` is not trusted are rejected with HTTP 421. By default the app accepts loopback, non-public IP literals (LAN and Tailscale), the machine hostname, and `*.ts.net`. Set `ALLOWED_HOSTS` to an explicit comma-separated allowlist for stricter control. This blocks DNS-rebinding attacks against the passwordless Enter flow.
+- Set `ALLOWED_TAILSCALE_USERS` to a comma-separated list of Tailscale logins to require Tailscale Serve's authenticated `Tailscale-User-Login` header and reject direct LAN access.
+- Responses set no-store, no-sniff, frame denial, referrer policy, a restrictive content security policy, `Permissions-Policy`, and `Cross-Origin-Resource-Policy: same-origin`. Query strings are stripped from request logs so gamertags never reach the journal.
 - `/healthz` checks that `whitelist.json` is readable and returns 503 when it is not.
 
 Keep `/etc/minecraft-whitelist-manager.env` root-owned and mode 0600. Do not put the RCON secret in Git, shell history, screenshots, chat messages, or issue reports.
@@ -39,7 +41,8 @@ The application exposes only two game commands: Floodgate \`fwhitelist add\` and
 - Single shared administrator account; no per-user audit identities.
 - No MFA is implemented; tailnet membership and ACLs are part of the security boundary.
 - The app uses Python's built-in HTTP server behind Tailscale Serve. Do not expose it directly to untrusted networks.
-- Because access is passwordless, a malicious page that reaches the service through DNS rebinding could also complete the Enter flow. Keep the service on trusted networks, use Tailscale ACLs, and do not browse untrusted sites from a host with unrestricted access to port 8765.
+- Access is passwordless. DNS rebinding is blocked by the Host allowlist, but keep the service on trusted networks and use Tailscale ACLs; the Host check is not a substitute for network isolation.
+- Concurrent whitelist changes wait at most `RCON_LOCK_TIMEOUT_SECONDS`; requests beyond that receive a "try again" notice instead of queuing indefinitely.
 - The whitelist display reads \`whitelist.json\`; it does not query a separate player database.
 - Java (non-Floodgate) entries are read-only in the UI; manage them with the server console.
 - A successful RCON response means the command was accepted by the server; the manager additionally verifies the resulting whitelist state before reporting success.
