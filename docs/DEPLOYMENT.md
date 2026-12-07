@@ -54,6 +54,10 @@ If ACL tools are unavailable, use a dedicated read-only group rather than making
 
 The manager matches stored Bedrock names using Floodgate's username prefix (`.` by default). If you changed `username-prefix` in Floodgate's `config.yml`, set `FLOODGATE_USERNAME_PREFIX` in `/etc/minecraft-whitelist-manager.env` to the same value and restart the service.
 
+Java players are managed in their own section with the server's vanilla `whitelist add` / `whitelist remove` commands, so Java accounts do not need Floodgate.
+
+Players that Floodgate cannot resolve yet (a first-time player who has never joined) are saved in `PENDING_FILE`, by default `/var/lib/minecraft-whitelist-manager/pending.json`. The systemd unit creates that directory with `StateDirectory=` and keeps it writable for the service account only; the file itself contains gamertags, so it stays private to the host. The manager retries those players every `PENDING_RETRY_SECONDS` (default 20) and removes them from the list once they are whitelisted.
+
 By default the app accepts `Host` values that are loopback, non-public IP literals (LAN and Tailscale), the machine hostname, or `*.ts.net`; this blocks DNS-rebinding attacks. To lock it to specific names, set `ALLOWED_HOSTS` in the environment file (for example `ALLOWED_HOSTS="mine.tailnet.ts.net,192.168.1.22:8765"`). If you publish only through Tailscale Serve, you can additionally set `ALLOWED_TAILSCALE_USERS` to the Tailscale logins allowed to use it; this rejects direct LAN access. Restart the service after changing either value.
 
 ## 4. Verify locally
@@ -88,10 +92,11 @@ sudo tailscale serve reset
 1. Confirm the current whitelist displayed in the app.
 2. Add one approved Bedrock gamertag.
 3. Confirm the Floodgate command succeeds and the entry appears in \`whitelist.json\`.
-4. Remove that test entry if it should not remain.
-5. Confirm an unapproved player cannot join once whitelist enforcement is enabled.
+4. Add one Java username and confirm the vanilla \`whitelist\` command succeeds.
+5. Remove that test entry if it should not remain.
+6. Confirm an unapproved player cannot join once whitelist enforcement is enabled.
 
-The UI does not edit \`server.properties\` and does not enable whitelist enforcement. It does not manage Java UUIDs or operator permissions.
+The UI does not edit \`server.properties\` and does not enable whitelist enforcement. It does not manage operator permissions or non-player entries such as service accounts.
 
 ## 7. Troubleshooting
 

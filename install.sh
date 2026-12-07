@@ -103,6 +103,8 @@ with open(path, "w", encoding="utf-8") as f:
     f.write('FLOODGATE_USERNAME_PREFIX="."\n')
     f.write('VERIFY_TIMEOUT_SECONDS="6"\n')
     f.write('RCON_LOCK_TIMEOUT_SECONDS="10"\n')
+    f.write('PENDING_FILE="/var/lib/minecraft-whitelist-manager/pending.json"\n')
+    f.write('PENDING_RETRY_SECONDS="20"\n')
     f.write("# Optional comma-separated Host allowlist. Empty = loopback, non-public IPs, hostname and *.ts.net.\n")
     f.write('ALLOWED_HOSTS=""\n')
     f.write("# Optional comma-separated Tailscale logins for Serve-only access. Empty = any tailnet user.\n")
@@ -196,6 +198,9 @@ $SUPPLEMENTARY_GROUP
 WorkingDirectory=$APP_DIR
 EnvironmentFile=$ENV_FILE
 Environment=PYTHONDONTWRITEBYTECODE=1
+# Pending additions are stored here so they survive restarts.
+StateDirectory=minecraft-whitelist-manager
+StateDirectoryMode=0700
 ExecStart=$PYTHON_BIN $APP_DIR/app.py
 Restart=on-failure
 RestartSec=3

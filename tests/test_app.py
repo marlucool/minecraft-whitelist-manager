@@ -1,11 +1,37 @@
+import json
 import os
 import socket
+import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
 
 import app
+
+
+# Every test writes to a throwaway pending file so the repository is never touched.
+_TEMP_DIR = tempfile.TemporaryDirectory()
+_PENDING_PATH = os.path.join(_TEMP_DIR.name, "pending.json")
+_PENDING_PATCHER = patch.object(app, "PENDING_FILE", _PENDING_PATH)
+
+
+def setUpModule():
+    _PENDING_PATCHER.start()
+
+
+def tearDownModule():
+    _PENDING_PATCHER.stop()
+    _TEMP_DIR.cleanup()
+
+
+def reset_pending():
+    app._PENDING_CACHE = None
+    app._PENDING_CACHE_PATH = None
+    try:
+        os.unlink(_PENDING_PATH)
+    except OSError:
+        pass
 
 
 class AuthTests(unittest.TestCase):
@@ -126,16 +152,17 @@ class SerializationTests(unittest.TestCase):
 
         with patch.object(app, "read_whitelist", return_value=[]):
             with patch.object(app, "run_fwhitelist", side_effect=fake_rcon):
-                threads = [
-                    threading.Thread(target=worker, args=("PlayerOne",)),
-                    threading.Thread(target=worker, args=("PlayerTwo",)),
-                ]
-                for thread in threads:
-                    thread.start()
-                start_together.wait()
-                for thread in threads:
-                    thread.join(timeout=2)
-                    self.assertFalse(thread.is_alive(), "RCON operation did not finish")
+                with patch.object(app, "add_pending", return_value=True):
+                    threads = [
+                        threading.Thread(target=worker, args=("PlayerOne",)),
+                        threading.Thread(target=worker, args=("PlayerTwo",)),
+                    ]
+                    for thread in threads:
+                        thread.start()
+                    start_together.wait()
+                    for thread in threads:
+                        thread.join(timeout=2)
+                        self.assertFalse(thread.is_alive(), "RCON operation did not finish")
 
         self.assertEqual(metrics["calls"], 2)
         self.assertEqual(metrics["maximum"], 1)
@@ -162,7 +189,7 @@ class PageTests(unittest.TestCase):
         self.assertIn("Removing…", rendered)
         self.assertIn("Signing out…", rendered)
 
-    def test_only_bedrock_entries_get_a_remove_button(self):
+    def test_both_kinds_get_a_remove_button(self):
         bedrock = app.player_row(
             {"name": ".Bedrock", "uuid": "00000000-0000-0000-0009-0123456789ab"},
             "session",
@@ -172,8 +199,12 @@ class PageTests(unittest.TestCase):
             "session",
         )
         self.assertIn('action="/remove"', bedrock)
-        self.assertNotIn('action="/remove"', java)
-        self.assertIn("Java entry", java)
+        self.assertIn('name="kind" value="bedrock"', bedrock)
+        self.assertIn('action="/remove"', java)
+        self.assertIn('name="kind" value="java"', java)
+        # Java entries are removed by name, Bedrock entries by their UUID.
+        self.assertIn('value="Java"', java)
+        self.assertIn('value="00000000-0000-0000-0009-0123456789ab"', bedrock)
 
 
 class WhitelistChangeTests(unittest.TestCase):
@@ -226,12 +257,17 @@ class WhitelistChangeTests(unittest.TestCase):
         self.assertEqual(status, "success")
         self.assertIn(".NewPlayer", message)
 
-    def test_add_reports_error_if_file_does_not_change(self):
+    def test_add_is_saved_when_floodgate_cannot_resolve_the_account(self):
+        reset_pending()
         with patch.object(app, "read_whitelist", return_value=[]):
             with patch.object(app, "run_fwhitelist", return_value=""):
                 status, message = app.change_whitelist("add", "KMARLUDABEST", timeout=0)
-        self.assertEqual(status, "error")
-        self.assertIn("did not add", message)
+        self.assertEqual(status, "info")
+        self.assertIn("pending", message.casefold())
+        self.assertEqual(
+            app.read_pending(),
+            [{"kind": "bedrock", "identifier": "KMARLUDABEST"}],
+        )
 
     def test_remove_uses_uuid_and_verifies_file_change(self):
         with patch.object(app, "read_whitelist", side_effect=[[self.entry], []]):
@@ -249,13 +285,28 @@ class WhitelistChangeTests(unittest.TestCase):
         self.assertEqual(status, "info")
         self.assertIn("already on the whitelist", message)
 
-    def test_explicit_floodgate_lookup_error_is_shown(self):
+    def test_unresolvable_account_is_saved_instead_of_lost(self):
+        reset_pending()
         error = "We were unable to find any existing account with the given username."
+        with patch.object(app, "read_whitelist", return_value=[]):
+            with patch.object(app, "run_fwhitelist", return_value=error):
+                status, message = app.change_whitelist("add", "KMARLUDABEST")
+        self.assertEqual(status, "info")
+        self.assertIn("pending", message.casefold())
+        self.assertEqual(
+            app.read_pending(),
+            [{"kind": "bedrock", "identifier": "KMARLUDABEST"}],
+        )
+
+    def test_permission_error_is_reported_and_not_queued(self):
+        reset_pending()
+        error = "You do not have permission to use this command."
         with patch.object(app, "read_whitelist", return_value=[]):
             with patch.object(app, "run_fwhitelist", return_value=error):
                 status, message = app.change_whitelist("add", "KMARLUDABEST")
         self.assertEqual(status, "error")
         self.assertEqual(message, error)
+        self.assertEqual(app.read_pending(), [])
 
     def test_add_rejects_a_java_uuid_before_running_rcon(self):
         java_uuid = "12345678-1234-1234-1234-123456789abc"
@@ -264,6 +315,113 @@ class WhitelistChangeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     app.change_whitelist("add", java_uuid)
         command.assert_not_called()
+
+
+class JavaWhitelistTests(unittest.TestCase):
+    entry = {"name": "Steve", "uuid": "12345678-1234-1234-1234-123456789abc"}
+
+    def test_java_add_uses_the_vanilla_whitelist_command(self):
+        with patch.object(app, "read_whitelist", side_effect=[[], [self.entry]]):
+            with patch.object(app, "run_vanilla_whitelist", return_value="Added Steve") as command:
+                status, message = app.change_whitelist("add", "Steve", timeout=0, kind="java")
+        command.assert_called_once_with("add", "Steve")
+        self.assertEqual(status, "success")
+        self.assertIn("Steve", message)
+
+    def test_java_remove_verifies_the_file_change(self):
+        with patch.object(app, "read_whitelist", side_effect=[[self.entry], []]):
+            with patch.object(app, "run_vanilla_whitelist", return_value="Removed Steve") as command:
+                status, message = app.change_whitelist("remove", "Steve", timeout=0, kind="java")
+        command.assert_called_once_with("remove", "Steve")
+        self.assertEqual(status, "success")
+        self.assertIn("Removed Steve", message)
+
+    def test_java_entry_is_found_by_name(self):
+        self.assertEqual(app.find_java_entry([self.entry], "steve"), self.entry)
+        self.assertIsNone(app.find_java_entry([self.entry], "Alex"))
+
+    def test_bedrock_entry_is_not_matched_as_java(self):
+        bedrock = {"name": ".Bedrock", "uuid": "00000000-0000-0000-0009-0123456789ab"}
+        self.assertIsNone(app.find_java_entry([bedrock], ".Bedrock"))
+
+    def test_java_username_validation(self):
+        app.validate_java_name("Steve_1")
+        for invalid in ("ab", "bad name", "one;op", "12345678-1234-1234-1234-123456789abc", ""):
+            with self.assertRaises(ValueError):
+                app.validate_java_name(invalid)
+
+    def test_java_kind_rejects_a_uuid(self):
+        with patch.object(app, "read_whitelist", return_value=[]):
+            with patch.object(app, "run_vanilla_whitelist") as command:
+                with self.assertRaises(ValueError):
+                    app.change_whitelist("add", "12345678-1234-1234-1234-123456789abc", kind="java")
+        command.assert_not_called()
+
+    def test_java_add_is_not_queued_when_the_server_rejects_it(self):
+        reset_pending()
+        with patch.object(app, "read_whitelist", return_value=[]):
+            with patch.object(app, "run_vanilla_whitelist", return_value="That player does not exist"):
+                status, message = app.change_whitelist("add", "Nobody", timeout=0, kind="java")
+        self.assertEqual(status, "error")
+        self.assertIn("does not exist", message)
+        self.assertEqual(app.read_pending(), [])
+
+
+class PendingQueueTests(unittest.TestCase):
+    def setUp(self):
+        reset_pending()
+
+    def tearDown(self):
+        reset_pending()
+
+    def test_pending_entry_is_persisted_to_disk(self):
+        self.assertTrue(app.add_pending("bedrock", "NewPlayer"))
+        with open(_PENDING_PATH, encoding="utf-8") as handle:
+            stored = json.load(handle)
+        self.assertEqual(stored, [{"kind": "bedrock", "identifier": "NewPlayer"}])
+
+    def test_pending_entries_survive_a_restart(self):
+        app.add_pending("bedrock", "NewPlayer")
+        app._PENDING_CACHE = None
+        app._PENDING_CACHE_PATH = None
+        self.assertEqual(app.read_pending(), [{"kind": "bedrock", "identifier": "NewPlayer"}])
+
+    def test_pending_entry_can_be_cancelled(self):
+        app.add_pending("bedrock", "NewPlayer")
+        self.assertTrue(app.discard_pending("bedrock", "NewPlayer"))
+        self.assertEqual(app.read_pending(), [])
+        self.assertFalse(app.discard_pending("bedrock", "NewPlayer"))
+
+    def test_pending_player_is_added_once_it_can_be_resolved(self):
+        app.add_pending("bedrock", "NewPlayer")
+        added = {"name": ".NewPlayer", "uuid": "00000000-0000-0000-0009-0123456789ab"}
+        with patch.object(app, "read_whitelist", side_effect=[[], [added]]):
+            with patch.object(app, "run_fwhitelist", return_value="") as command:
+                app.process_pending_entries()
+        command.assert_called_once_with("add", "NewPlayer")
+        self.assertEqual(app.read_pending(), [])
+
+    def test_pending_player_stays_queued_while_unresolvable(self):
+        app.add_pending("bedrock", "NewPlayer")
+        error = "Unable to find any existing account with the given username."
+        with patch.object(app, "read_whitelist", return_value=[]):
+            with patch.object(app, "run_fwhitelist", return_value=error):
+                app.process_pending_entries()
+        self.assertEqual(len(app.read_pending()), 1)
+
+    def test_duplicate_pending_entries_are_stored_once(self):
+        app.add_pending("bedrock", "NewPlayer")
+        app.add_pending("bedrock", "newplayer")
+        self.assertEqual(len(app.read_pending()), 1)
+
+    def test_successful_manual_add_clears_the_pending_entry(self):
+        app.add_pending("bedrock", "NewPlayer")
+        added = {"name": ".NewPlayer", "uuid": "00000000-0000-0000-0009-0123456789ab"}
+        with patch.object(app, "read_whitelist", side_effect=[[], [added]]):
+            with patch.object(app, "run_fwhitelist", return_value=""):
+                status, _ = app.change_whitelist("add", "NewPlayer", timeout=0)
+        self.assertEqual(status, "success")
+        self.assertEqual(app.read_pending(), [])
 
 
 class LockTimeoutTests(unittest.TestCase):

@@ -117,13 +117,18 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 303)
         self.assertEqual(dict(headers).get("Location"), "/login")
 
-    def test_login_flow_and_java_rows_are_read_only(self):
+    def test_login_flow_shows_both_kinds_with_remove_buttons(self):
         session_cookie = self.login()
         status, headers, body = self.request("GET", "/", cookie=session_cookie)
         self.assertEqual(status, 200)
         rendered = body.decode("utf-8")
-        self.assertIn("Java entry", rendered)
+        self.assertIn("Add Bedrock player", rendered)
+        self.assertIn("Add Java player", rendered)
+        self.assertIn('name="kind" value="bedrock"', rendered)
+        self.assertIn('name="kind" value="java"', rendered)
         self.assertIn(f'value="{self.entry_bedrock["uuid"]}"', rendered)
+        # Java entries are removed by username, never by UUID.
+        self.assertIn('value="JavaPlayer"', rendered)
         self.assertNotIn(f'value="{self.entry_java["uuid"]}"', rendered)
         self.assertIn("Permissions-Policy", dict(headers))
         self.assertIn("Cross-Origin-Resource-Policy", dict(headers))
@@ -185,6 +190,84 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertIn('role="status"', body.decode("utf-8"))
         self.assertIn("Added .Bedrock", body.decode("utf-8"))
         self.assertIn("wm_flash=", [cookie for cookie in self.set_cookies(headers) if cookie == "wm_flash="])
+
+    def test_java_add_is_posted_with_the_java_kind(self):
+        session_cookie = self.login()
+        csrf = self.csrf_from(session_cookie)
+
+        with patch.object(app, "change_whitelist", return_value=("success", "Added Steve")) as change:
+            status, headers, _ = self.request(
+                "POST",
+                "/add",
+                body=urlencode({"csrf": csrf, "gamertag": "Steve", "kind": "java"}),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Origin": f"http://127.0.0.1:{self.port}",
+                },
+                cookie=session_cookie,
+            )
+
+        self.assertEqual(status, 303)
+        change.assert_called_once_with("add", "Steve", kind="java")
+        self.assertEqual(dict(headers).get("Location"), "/")
+
+    def test_bedrock_add_defaults_to_the_bedrock_kind(self):
+        session_cookie = self.login()
+        csrf = self.csrf_from(session_cookie)
+
+        with patch.object(app, "change_whitelist", return_value=("success", "Added .Bedrock")) as change:
+            status, _, _ = self.request(
+                "POST",
+                "/add",
+                body=urlencode({"csrf": csrf, "gamertag": "Bedrock"}),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Origin": f"http://127.0.0.1:{self.port}",
+                },
+                cookie=session_cookie,
+            )
+
+        self.assertEqual(status, 303)
+        change.assert_called_once_with("add", "Bedrock", kind="bedrock")
+
+    def test_pending_players_are_listed_and_can_be_cancelled(self):
+        session_cookie = self.login()
+        csrf = self.csrf_from(session_cookie)
+        pending = [{"kind": "bedrock", "identifier": "NewPlayer"}]
+
+        with patch.object(app, "read_pending", return_value=pending):
+            status, _, body = self.request("GET", "/", cookie=session_cookie)
+            self.assertEqual(status, 200)
+            rendered = body.decode("utf-8")
+            self.assertIn("Pending additions", rendered)
+            self.assertIn("NewPlayer", rendered)
+            self.assertIn('action="/pending/cancel"', rendered)
+
+        with patch.object(app, "discard_pending", return_value=True) as discard:
+            status, headers, _ = self.request(
+                "POST",
+                "/pending/cancel",
+                body=urlencode({"csrf": csrf, "gamertag": "NewPlayer", "kind": "bedrock"}),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Origin": f"http://127.0.0.1:{self.port}",
+                },
+                cookie=session_cookie,
+            )
+
+        self.assertEqual(status, 303)
+        discard.assert_called_once_with("bedrock", "NewPlayer")
+        self.assertTrue(self.find_cookie(headers, "wm_flash"))
+
+    def test_pending_cancel_requires_a_valid_session(self):
+        status, _, _ = self.request(
+            "POST",
+            "/pending/cancel",
+            body=urlencode({"gamertag": "NewPlayer", "kind": "bedrock"}),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        self.assertEqual(status, 303)
+        self.assertEqual(dict(self.request("GET", "/")[1]).get("Location"), "/login")
 
     def test_logout_requires_a_post(self):
         session_cookie = self.login()
