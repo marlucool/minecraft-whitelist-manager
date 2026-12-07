@@ -1,5 +1,9 @@
 # Deployment on Proxmox
 
+This is the walkthrough for the original setup: a Paper server with
+Floodgate/Geyser on the same Proxmox host, published over Tailscale. For
+Windows, Docker, macOS or a manual setup see [INSTALL.md](INSTALL.md).
+
 ## 1. Check the server before installing
 
 Run these commands on the Proxmox host:
@@ -40,7 +44,19 @@ cd /opt/minecraft-whitelist-manager
 sudo bash ./install.sh
 \`\`\`
 
-The installer asks only for the existing RCON password and RCON port; there is no website password. It checks that Python 3.10+ is available and that RCON accepts the supplied credentials before enabling the service. If the Minecraft server is stopped, re-run with \`SKIP_RCON_CHECK=1\`. Credentials are written to \`/etc/minecraft-whitelist-manager.env\` with mode 0600.
+The installer asks only for the existing RCON password and RCON port; there is no website password. It checks that Python 3.9+ is available and that RCON accepts the supplied credentials before enabling the service. If the Minecraft server is stopped, re-run with \`SKIP_RCON_CHECK=1\`. Credentials are written to \`/etc/minecraft-whitelist-manager.env\` with mode 0600.
+
+The same check can be repeated at any time. The environment file is readable by
+root only (mode 0600), so run the check as root:
+
+\`\`\`bash
+sudo /usr/bin/python3 /opt/minecraft-whitelist-manager/app.py \\
+  --config /etc/minecraft-whitelist-manager.env --check
+\`\`\`
+
+It prints what is wrong and exits with a non-zero status when something is
+unusable. The systemd unit reads the same file itself, so the service itself
+never needs to open it.
 
 The service account is named \`minecraft-whitelist\`. If the Minecraft server uses a \`minecraft\` Unix group, the installer adds the service account to it. Otherwise, grant it read/traverse access to the whitelist path using ACLs, for example:
 

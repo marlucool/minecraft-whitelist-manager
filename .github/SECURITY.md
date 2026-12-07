@@ -19,6 +19,14 @@
 - Set `ALLOWED_TAILSCALE_USERS` to a comma-separated list of Tailscale logins to require Tailscale Serve's authenticated `Tailscale-User-Login` header and reject direct LAN access.
 - Responses set no-store, no-sniff, frame denial, referrer policy, a restrictive content security policy, `Permissions-Policy`, and `Cross-Origin-Resource-Policy: same-origin`. Query strings are stripped from request logs so gamertags never reach the journal.
 - `/healthz` checks that `whitelist.json` is readable and returns 503 when it is not.
+- `ENABLE_BEDROCK` and `ENABLE_JAVA` only hide UI sections; they never change the access model.
+
+## Settings and secrets
+
+- The settings file (`/etc/minecraft-whitelist-manager.env`, `config.env` or `C:\ProgramData\minecraft-whitelist-manager\config.env`) contains the RCON password. It must be readable only by the service account: mode 0600 on Linux, an ACL for SYSTEM and Administrators on Windows, and a Docker secret or environment file that is not committed.
+- The environment always wins over the settings file, so a systemd `EnvironmentFile` or a Docker environment overrides anything in the file.
+- `SESSION_SECRET` signs the session cookies. Rotating it invalidates every open session. Generate it with `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+- The app never logs the RCON password, the session secret or query strings.
 
 Keep `/etc/minecraft-whitelist-manager.env` root-owned and mode 0600. Do not put the RCON secret in Git, shell history, screenshots, chat messages, or issue reports.
 
@@ -33,9 +41,13 @@ The systemd service runs as \`minecraft-whitelist\`, not root. It requires:
 
 It does not need write access to the Minecraft directory. The server itself applies whitelist changes through RCON.
 
+The Docker image runs as an unprivileged user (uid 10001), ships a health check and only writes to the state volume. The Windows installer runs the service as SYSTEM through a scheduled task and stores the settings file with an ACL that only allows SYSTEM and Administrators to read it.
+
 ## Command safety
 
 The application exposes only four game commands: Floodgate \`fwhitelist add\` and \`fwhitelist remove\`, and the vanilla \`whitelist add\` and \`whitelist remove\`. It does not accept arbitrary console commands. Gamertags are validated against a restricted character set before being quoted into the command, and Java usernames are restricted to the characters Mojang allows.
+
+Optional TLS (\`TLS_CERT\` and \`TLS_KEY\`) is supported for deployments that do not use Tailscale Serve. The app does not generate certificates; provide your own and keep the private key readable only by the service account.
 
 ## Known limitations
 

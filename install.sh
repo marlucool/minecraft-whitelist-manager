@@ -10,8 +10,8 @@ if [[ "$(id -u)" -ne 0 ]]; then echo "Run as root: sudo ./install.sh" >&2; exit 
 if [[ ! -f "$WHITELIST_FILE" ]]; then echo "Cannot find $WHITELIST_FILE. Set MINECRAFT_DIR or WHITELIST_FILE." >&2; exit 1; fi
 if [[ ! -f "$(dirname "$0")/app.py" ]]; then echo "Run from the cloned project directory." >&2; exit 1; fi
 if ! command -v python3 >/dev/null 2>&1; then echo "python3 is required." >&2; exit 1; fi
-if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)'; then
-  echo "Python 3.10 or newer is required (found $(python3 -V 2>&1))." >&2
+if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)'; then
+  echo "Python 3.9 or newer is required (found $(python3 -V 2>&1))." >&2
   exit 1
 fi
 PYTHON_BIN="$(command -v python3)"
@@ -63,6 +63,9 @@ fi
 if [[ -f "$(dirname "$0")/LICENSE" ]]; then
   install -o root -g root -m 0644 "$(dirname "$0")/LICENSE" "$APP_DIR/LICENSE"
 fi
+if [[ -f "$(dirname "$0")/config.example.env" ]]; then
+  install -o root -g root -m 0644 "$(dirname "$0")/config.example.env" "$APP_DIR/config.example.env"
+fi
 
 # Grant only the service account the directory traversal and whitelist read access it needs.
 if command -v setfacl >/dev/null 2>&1; then
@@ -103,8 +106,15 @@ with open(path, "w", encoding="utf-8") as f:
     f.write('FLOODGATE_USERNAME_PREFIX="."\n')
     f.write('VERIFY_TIMEOUT_SECONDS="6"\n')
     f.write('RCON_LOCK_TIMEOUT_SECONDS="10"\n')
+    f.write('MAX_THREADS="32"\n')
     f.write('PENDING_FILE="/var/lib/minecraft-whitelist-manager/pending.json"\n')
     f.write('PENDING_RETRY_SECONDS="20"\n')
+    f.write("# Hide a section when the server does not support it (0 = hidden).\n")
+    f.write('ENABLE_BEDROCK="1"\n')
+    f.write('ENABLE_JAVA="1"\n')
+    f.write("# Optional TLS instead of Tailscale Serve. Create the files first.\n")
+    f.write('# TLS_CERT="/etc/minecraft-whitelist-manager/cert.pem"\n')
+    f.write('# TLS_KEY="/etc/minecraft-whitelist-manager/key.pem"\n')
     f.write("# Optional comma-separated Host allowlist. Empty = loopback, non-public IPs, hostname and *.ts.net.\n")
     f.write('ALLOWED_HOSTS=""\n')
     f.write("# Optional comma-separated Tailscale logins for Serve-only access. Empty = any tailnet user.\n")

@@ -1,0 +1,44 @@
+# Minecraft Whitelist Manager - example Docker Compose setup.
+#
+#   cp .env.example .env    # fill in SESSION_SECRET and RCON_PASSWORD
+#   docker compose up -d
+#
+# The whitelist.json of the server is mounted read-only; the container only
+# changes the whitelist through RCON, exactly like the systemd install.
+
+services:
+  whitelist-manager:
+    build: .
+    image: minecraft-whitelist-manager:latest
+    container_name: minecraft-whitelist-manager
+    restart: unless-stopped
+    ports:
+      # Bound to loopback on purpose. Publish it over Tailscale Serve or a
+      # reverse proxy instead of exposing the port directly.
+      - "127.0.0.1:8765:8765"
+    environment:
+      SESSION_SECRET: "${SESSION_SECRET:?set SESSION_SECRET in .env}"
+      RCON_PASSWORD: "${RCON_PASSWORD:?set RCON_PASSWORD in .env}"
+      RCON_HOST: "${RCON_HOST:-host.docker.internal}"
+      RCON_PORT: "${RCON_PORT:-25575}"
+      WHITELIST_FILE: "/data/whitelist.json"
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      ENABLE_BEDROCK: "${ENABLE_BEDROCK:-1}"
+      ENABLE_JAVA: "${ENABLE_JAVA:-1}"
+      FLOODGATE_USERNAME_PREFIX: "${FLOODGATE_USERNAME_PREFIX:-.}"
+      VERIFY_TIMEOUT_SECONDS: "${VERIFY_TIMEOUT_SECONDS:-6}"
+      RCON_LOCK_TIMEOUT_SECONDS: "${RCON_LOCK_TIMEOUT_SECONDS:-10}"
+      PENDING_RETRY_SECONDS: "${PENDING_RETRY_SECONDS:-20}"
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-}"
+      ALLOWED_TAILSCALE_USERS: "${ALLOWED_TAILSCALE_USERS:-}"
+    volumes:
+      # The server's whitelist.json. Replace the path with your own.
+      - "${WHITELIST_FILE:-./whitelist.json}:/data/whitelist.json:ro"
+      # Players that could not be whitelisted yet survive restarts here.
+      - "whitelist-state:/var/lib/minecraft-whitelist-manager"
+    extra_hosts:
+      # Lets the container reach an RCON server running on the host.
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  whitelist-state:
