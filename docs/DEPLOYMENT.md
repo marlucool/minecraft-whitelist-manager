@@ -95,7 +95,7 @@ sudo tailscale serve status
 
 Use the HTTPS URL printed by Tailscale. Do not enable Funnel or forward port 8765 on the router. The app binds to 0.0.0.0, so add host firewall rules allowing TCP 8765 only from trusted LAN and tailnet source ranges. Do not leave the port reachable from untrusted networks.
 
-If your installed Tailscale CLI reports different Serve syntax, check \`tailscale serve --help\` and configure an HTTPS Serve handler that proxies to \`http://127.0.0.1:8765\`; do not enable Funnel.
+If your installed Tailscale CLI reports different Serve syntax, check `tailscale serve --help` and configure an HTTPS Serve handler that proxies to `http://127.0.0.1:8765`; do not enable Funnel.
 
 To remove the Serve configuration:
 
