@@ -40,7 +40,7 @@ cd /opt/minecraft-whitelist-manager
 sudo bash ./install.sh
 \`\`\`
 
-The installer asks for a new admin password and the existing RCON password interactively. The admin password must be at least 14 characters. Credentials are written to \`/etc/minecraft-whitelist-manager.env\` with mode 0600.
+The installer asks only for the existing RCON password and RCON port; there is no website password. Credentials are written to \`/etc/minecraft-whitelist-manager.env\` with mode 0600.
 
 The service account is named \`minecraft-whitelist\`. If the Minecraft server uses a \`minecraft\` Unix group, the installer adds the service account to it. Otherwise, grant it read/traverse access to the whitelist path using ACLs, for example:
 
@@ -51,6 +51,8 @@ sudo setfacl -m u:minecraft-whitelist:r-- /tank/minecraft/whitelist.json
 \`\`\`
 
 If ACL tools are unavailable, use a dedicated read-only group rather than making the whitelist world-readable.
+
+The manager matches stored Bedrock names using Floodgate's username prefix (`.` by default). If you changed `username-prefix` in Floodgate's `config.yml`, set `FLOODGATE_USERNAME_PREFIX` in `/etc/minecraft-whitelist-manager.env` to the same value and restart the service.
 
 ## 4. Verify locally
 
@@ -98,7 +100,7 @@ sudo ss -lntp | grep 8765
 sudo ss -lntp | grep 25575
 \`\`\`
 
-Expected listeners: app on \`127.0.0.1:8765\`; RCON on loopback only. If RCON listens on all interfaces, correct \`server.properties\`/firewall policy so it is not reachable externally.
+Expected listeners: the app on \`0.0.0.0:8765\` (the installer's default) or \`127.0.0.1:8765\` if you set \`APP_HOST\` yourself; RCON on loopback only. Restrict TCP 8765 to trusted LAN/tailnet sources. If RCON listens on all interfaces, correct \`server.properties\`/firewall policy so it is not reachable externally.
 
 If the app reports an RCON error, verify the RCON password and port in the protected environment file and confirm Floodgate is loaded. Do not expose RCON to fix connectivity.
 

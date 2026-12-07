@@ -31,8 +31,11 @@ fi
 
 # Grant only the service account the directory traversal and whitelist read access it needs.
 if command -v setfacl >/dev/null 2>&1; then
-  setfacl -m u:minecraft-whitelist:--x /tank 2>/dev/null || true
-  setfacl -m u:minecraft-whitelist:--x "$(dirname "$WHITELIST_FILE")" 2>/dev/null || true
+  current_dir="$(dirname "$WHITELIST_FILE")"
+  while [[ "$current_dir" != "/" && "$current_dir" != "." ]]; do
+    setfacl -m u:minecraft-whitelist:--x "$current_dir" 2>/dev/null || true
+    current_dir="$(dirname "$current_dir")"
+  done
   setfacl -m u:minecraft-whitelist:r-- "$WHITELIST_FILE"
 else
   echo "NOTICE: setfacl is unavailable. Ensure minecraft-whitelist can traverse the whitelist directory and read the file."
@@ -59,6 +62,7 @@ with open(path, "w", encoding="utf-8") as f:
     f.write("RCON_PORT=" + quote(rcon_port) + "\n")
     f.write("RCON_PASSWORD=" + quote(rcon_password) + "\n")
     f.write("WHITELIST_FILE=" + quote(whitelist) + "\n")
+    f.write('FLOODGATE_USERNAME_PREFIX="."\n')
 PY
   chmod 0600 "$ENV_FILE"; chown root:root "$ENV_FILE"
   unset RCON_PASSWORD SESSION_SECRET
@@ -86,7 +90,9 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadOnlyPaths=$APP_DIR $WHITELIST_FILE
+# ProtectSystem=strict already makes the whitelist read-only. Binding the
+# individual file here could hide the new inode if the server replaces it.
+ReadOnlyPaths=$APP_DIR
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

@@ -7,7 +7,7 @@ A small, dependency-free admin web app for managing a Paper server's **Floodgate
 - Uses Floodgate's `fwhitelist add` / `fwhitelist remove` commands.
 - Reads the server's `whitelist.json` for the current list.
 - Passwordless Enter button; access is controlled by LAN/Tailscale network reachability. Signed session cookie and CSRF protection remain.
-- Binds to `0.0.0.0` by default so it listens on all interfaces. Restrict inbound TCP 8765 with the host firewall to trusted LAN/Tailscale sources; do not expose it to the public internet.
+- The installer binds it to `0.0.0.0` so it listens on all interfaces. Restrict inbound TCP 8765 with the host firewall to trusted LAN/Tailscale sources; do not expose it to the public internet. Running `app.py` without `APP_HOST` binds to `127.0.0.1` only.
 
 > This app does not configure Geyser, Floodgate, server authentication, Playit or the Minecraft whitelist policy for you. Apply and verify those server settings separately before exposing the game server.
 
@@ -78,16 +78,17 @@ Environment file: `/etc/minecraft-whitelist-manager.env`.
 
 Supported variables:
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `APP_HOST` | `0.0.0.0` | Bind address; all interfaces by default |
-| `APP_PORT` | `8765` | Local HTTP port |
-| `SESSION_SECRET` | required | Random signing key |
-| `COOKIE_SECURE` | `false` | Allows browser sessions over LAN HTTP; use trusted networks only |
-| `RCON_HOST` | `127.0.0.1` | RCON host |
-| `RCON_PORT` | `25575` | RCON port |
-| `RCON_PASSWORD` | required | Minecraft RCON password |
-| `WHITELIST_FILE` | `/tank/minecraft/whitelist.json` | Whitelist JSON path |
+| Variable | App default | Installer value | Purpose |
+|---|---|---|---|
+| `APP_HOST` | `127.0.0.1` | `0.0.0.0` | Bind address; the installer listens on all interfaces |
+| `APP_PORT` | `8765` | `8765` | Local HTTP port |
+| `SESSION_SECRET` | required | generated | Random signing key |
+| `COOKIE_SECURE` | `true` | `false` | Adds the `Secure` cookie flag; the installer disables it so LAN HTTP sessions work |
+| `RCON_HOST` | `127.0.0.1` | `127.0.0.1` | RCON host |
+| `RCON_PORT` | `25575` | prompted | RCON port |
+| `RCON_PASSWORD` | required | prompted | Minecraft RCON password |
+| `WHITELIST_FILE` | `/tank/minecraft/whitelist.json` | `$MINECRAFT_DIR/whitelist.json` | Whitelist JSON path |
+| `FLOODGATE_USERNAME_PREFIX` | `.` | `.` | Must match Floodgate's `username-prefix` so gamertags are matched exactly |
 
 ## Operations
 
@@ -97,11 +98,13 @@ sudo journalctl -u minecraft-whitelist-manager -n 100 --no-pager
 sudo systemctl restart minecraft-whitelist-manager
 ```
 
+After pulling repository updates, re-run `sudo bash ./install.sh` to install the new `app.py` and regenerate the systemd unit. The installer keeps an existing environment file unchanged.
+
 See [Deployment](docs/DEPLOYMENT.md) and [Security](docs/SECURITY.md).
 
 ## Limitations
 
 - This is a single-admin tool; it does not implement per-user accounts.
-- It manages Floodgate Bedrock entries only. It is not a Java player management UI.
+- It manages Floodgate Bedrock entries only. Java entries are listed read-only; use the server console to remove them.
 - It does not grant operator permissions or execute arbitrary console commands.
 - It does not turn on whitelist enforcement automatically.
