@@ -8,63 +8,63 @@ Windows, Docker, macOS or a manual setup see [INSTALL.md](INSTALL.md).
 
 Run these commands on the Proxmox host:
 
-\`\`\`bash
+```bash
 grep -E '^(online-mode|white-list|enforce-whitelist|enable-rcon|rcon.port)=' /tank/minecraft/server.properties
 grep -n -A 12 '^bedrock:' /tank/minecraft/plugins/Geyser-Spigot/config.yml
 grep -n -A 4 'auth-type:' /tank/minecraft/plugins/Geyser-Spigot/config.yml
-\`\`\`
+```
 
 Expected security posture before exposing the game server:
 
-- \`online-mode=true\`
-- \`white-list=true\`
-- \`enforce-whitelist=true\`
-- Geyser \`auth-type: floodgate\`
+- `online-mode=true`
+- `white-list=true`
+- `enforce-whitelist=true`
+- Geyser `auth-type: floodgate`
 - Floodgate and Geyser successfully loaded after restart
 
-Do not paste or share \`rcon.password\` or Floodgate key files.
+Do not paste or share `rcon.password` or Floodgate key files.
 
 ## 2. Back up configuration
 
-\`\`\`bash
+```bash
 cd /tank/minecraft
 backup="/tank/backups/minecraft-config-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$backup"
 cp -a server.properties whitelist.json plugins/Geyser-Spigot/config.yml plugins/floodgate/config.yml "$backup"/
 echo "Backup: $backup"
-\`\`\`
+```
 
 If your Floodgate config is stored at a different path, adjust the copy command. Preserve the backup.
 
 ## 3. Install the manager
 
-\`\`\`bash
+```bash
 git clone https://github.com/marlucool/minecraft-whitelist-manager.git /opt/minecraft-whitelist-manager
 cd /opt/minecraft-whitelist-manager
 sudo bash ./install.sh
-\`\`\`
+```
 
-The installer asks only for the existing RCON password and RCON port; there is no website password. It checks that Python 3.9+ is available and that RCON accepts the supplied credentials before enabling the service. If the Minecraft server is stopped, re-run with \`SKIP_RCON_CHECK=1\`. Credentials are written to \`/etc/minecraft-whitelist-manager.env\` with mode 0600.
+The installer asks only for the existing RCON password and RCON port; there is no website password. It checks that Python 3.9+ is available and that RCON accepts the supplied credentials before enabling the service. If the Minecraft server is stopped, re-run with `SKIP_RCON_CHECK=1`. Credentials are written to `/etc/minecraft-whitelist-manager.env` with mode 0600.
 
 The same check can be repeated at any time. The environment file is readable by
 root only (mode 0600), so run the check as root:
 
-\`\`\`bash
+```bash
 sudo /usr/bin/python3 /opt/minecraft-whitelist-manager/app.py \\
   --config /etc/minecraft-whitelist-manager.env --check
-\`\`\`
+```
 
 It prints what is wrong and exits with a non-zero status when something is
 unusable. The systemd unit reads the same file itself, so the service itself
 never needs to open it.
 
-The service account is named \`minecraft-whitelist\`. If the Minecraft server uses a \`minecraft\` Unix group, the installer adds the service account to it. Otherwise, grant it read/traverse access to the whitelist path using ACLs, for example:
+The service account is named `minecraft-whitelist`. If the Minecraft server uses a `minecraft` Unix group, the installer adds the service account to it. Otherwise, grant it read/traverse access to the whitelist path using ACLs, for example:
 
-\`\`\`bash
+```bash
 sudo setfacl -m u:minecraft-whitelist:--x /tank
 sudo setfacl -m u:minecraft-whitelist:--x /tank/minecraft
 sudo setfacl -m u:minecraft-whitelist:r-- /tank/minecraft/whitelist.json
-\`\`\`
+```
 
 If ACL tools are unavailable, use a dedicated read-only group rather than making the whitelist world-readable.
 
@@ -78,20 +78,20 @@ By default the app accepts `Host` values that are loopback, non-public IP litera
 
 ## 4. Verify locally
 
-\`\`\`bash
+```bash
 sudo systemctl status minecraft-whitelist-manager
 sudo journalctl -u minecraft-whitelist-manager -n 80 --no-pager
 curl -i http://127.0.0.1:8765/healthz
-\`\`\`
+```
 
-The health endpoint should return HTTP 200 and \`ok\`. Then open \`http://127.0.0.1:8765/login\` from a trusted browser session. Use the Tailscale HTTPS URL where possible. LAN HTTP sessions are enabled by default; only use trusted LANs.
+The health endpoint should return HTTP 200 and `ok`. Then open `http://127.0.0.1:8765/login` from a trusted browser session. Use the Tailscale HTTPS URL where possible. LAN HTTP sessions are enabled by default; only use trusted LANs.
 
 ## 5. Publish over Tailscale only
 
-\`\`\`bash
+```bash
 sudo tailscale serve --bg http://127.0.0.1:8765
 sudo tailscale serve status
-\`\`\`
+```
 
 Use the HTTPS URL printed by Tailscale. Do not enable Funnel or forward port 8765 on the router. The app binds to 0.0.0.0, so add host firewall rules allowing TCP 8765 only from trusted LAN and tailnet source ranges. Do not leave the port reachable from untrusted networks.
 
@@ -99,9 +99,9 @@ If your installed Tailscale CLI reports different Serve syntax, check \`tailscal
 
 To remove the Serve configuration:
 
-\`\`\`bash
+```bash
 sudo tailscale serve reset
-\`\`\`
+```
 
 ## 6. Test whitelist operations
 
@@ -112,18 +112,18 @@ sudo tailscale serve reset
 5. Remove that test entry if it should not remain.
 6. Confirm an unapproved player cannot join once whitelist enforcement is enabled.
 
-The UI does not edit \`server.properties\` and does not enable whitelist enforcement. It does not manage operator permissions or non-player entries such as service accounts.
+The UI does not edit `server.properties` and does not enable whitelist enforcement. It does not manage operator permissions or non-player entries such as service accounts.
 
 ## 7. Troubleshooting
 
-\`\`\`bash
+```bash
 sudo systemctl status minecraft-whitelist-manager
 sudo journalctl -u minecraft-whitelist-manager -f
 sudo ss -lntp | grep 8765
 sudo ss -lntp | grep 25575
-\`\`\`
+```
 
-Expected listeners: the app on \`0.0.0.0:8765\` (the installer's default) or \`127.0.0.1:8765\` if you set \`APP_HOST\` yourself; RCON on loopback only. Restrict TCP 8765 to trusted LAN/tailnet sources. If RCON listens on all interfaces, correct \`server.properties\`/firewall policy so it is not reachable externally.
+Expected listeners: the app on `0.0.0.0:8765` (the installer's default) or `127.0.0.1:8765` if you set `APP_HOST` yourself; RCON on loopback only. Restrict TCP 8765 to trusted LAN/tailnet sources. If RCON listens on all interfaces, correct \`server.properties\`/firewall policy so it is not reachable externally.
 
 If the app reports an RCON error, verify the RCON password and port in the protected environment file and confirm Floodgate is loaded. Do not expose RCON to fix connectivity.
 
