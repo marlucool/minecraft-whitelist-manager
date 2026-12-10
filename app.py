@@ -228,6 +228,13 @@ PENDING_LOCK = threading.RLock()
 PENDING_WAKE = threading.Event()
 _PENDING_CACHE: list[dict[str, str]] | None = None
 _PENDING_CACHE_PATH: str | None = None
+# Set while the pending file exists but cannot be read or parsed. The manager
+# refuses to write the file in that state, so a broken file is never silently
+# replaced by an empty queue.
+_PENDING_LOAD_ERROR: str | None = None
+# Pending entries that can never work (for example a hand-edited name). They
+# stay in the file, but the worker stops retrying them every cycle.
+_PENDING_SKIPPED: set[tuple[str, str]] = set()
 
 
 def normalize_host(value: str) -> str:
@@ -265,6 +272,20 @@ def default_host_allowed(value: str) -> bool:
         return True
     machine = normalize_host(socket.gethostname())
     return bool(machine) and host == machine
+
+
+def valid_bind_host(value: str) -> bool:
+    """Accept localhost and any IP literal as a bind address."""
+    candidate = value.strip()
+    if not candidate:
+        return False
+    if candidate.lower() == "localhost":
+        return True
+    try:
+        ipaddress.ip_address(candidate)
+    except ValueError:
+        return False
+    return True
 
 
 def constant_time_equal(left: str, right: str) -> bool:
@@ -364,6 +385,8 @@ def rcon_read(sock: socket.socket) -> tuple[int, int, str]:
         raise ValueError("Invalid RCON response length")
     packet = read_exact(length)
     request_id, packet_type = struct.unpack("<ii", packet[:8])
+    if packet[-2:] != b"\x00\x00":
+        raise ValueError("Invalid RCON response terminator")
     body = packet[8:-2].decode("utf-8", errors="replace")
     return request_id, packet_type, body
 
@@ -394,7 +417,14 @@ def player_kind(player: dict[str, str]) -> str:
 
 
 def rcon_command_response(sock: socket.socket, request_id: int) -> str:
-    """Collect every response packet for a command, including split replies."""
+    """Collect every response packet for a command, including split replies.
+
+    The RCON protocol has no end-of-response marker that every server
+    implementation sends, so the reply is collected until the connection is
+    idle for RCON_IDLE_TIMEOUT_SECONDS. Every packet is matched against the
+    request id, so a late packet from another command is rejected instead of
+    being mixed into the answer.
+    """
     chunks: list[str] = []
     while True:
         try:
@@ -575,8 +605,8 @@ def _pending_key(kind: str, identifier: str) -> tuple[str, str]:
 
 def _load_pending_locked() -> list[dict[str, str]]:
     """Read the pending list from disk once and keep it in memory."""
-    global _PENDING_CACHE, _PENDING_CACHE_PATH
-    if _PENDING_CACHE is not None and _PENDING_CACHE_PATH == PENDING_FILE:
+    global _PENDING_CACHE, _PENDING_CACHE_PATH, _PENDING_LOAD_ERROR
+    if _PENDING_CACHE is not None and _PENDING_CACHE_PATH == PENDING_FILE and not _PENDING_LOAD_ERROR:
         return _PENDING_CACHE
     entries: list[dict[str, str]] = []
     try:
@@ -585,8 +615,18 @@ def _load_pending_locked() -> list[dict[str, str]]:
     except FileNotFoundError:
         data = []
     except (OSError, ValueError, json.JSONDecodeError) as exc:
-        logging.warning("Could not read pending whitelist file %s: %s", PENDING_FILE, exc)
-        data = []
+        # The file exists but cannot be used. Treating it as an empty queue
+        # would let the next write destroy the entries that are still on disk,
+        # so the manager keeps the last known list, refuses to write and waits
+        # for the administrator to repair or remove the file.
+        _PENDING_LOAD_ERROR = str(exc)
+        logging.error(
+            "Could not read pending whitelist file %s: %s. Pending writes stay disabled until the file can be read again.",
+            PENDING_FILE,
+            exc,
+        )
+        return list(_PENDING_CACHE) if _PENDING_CACHE is not None else []
+    _PENDING_LOAD_ERROR = None
     if isinstance(data, list):
         for item in data:
             if not isinstance(item, dict):
@@ -600,11 +640,23 @@ def _load_pending_locked() -> list[dict[str, str]]:
     return entries
 
 
+def pending_file_problem() -> str | None:
+    """Return a message when the pending file cannot be read."""
+    if not _PENDING_LOAD_ERROR:
+        return None
+    return f"The pending file {PENDING_FILE} could not be read ({_PENDING_LOAD_ERROR}). Pending changes are disabled so the file is not overwritten."
+
+
 def _save_pending_locked(entries: list[dict[str, str]]) -> bool:
     """Persist the pending list atomically; never leave a half-written file."""
     global _PENDING_CACHE, _PENDING_CACHE_PATH
-    _PENDING_CACHE = entries
-    _PENDING_CACHE_PATH = PENDING_FILE
+    if _PENDING_LOAD_ERROR:
+        logging.error(
+            "Refusing to write the pending whitelist file %s because it could not be read: %s",
+            PENDING_FILE,
+            _PENDING_LOAD_ERROR,
+        )
+        return False
     temporary = f"{PENDING_FILE}.tmp"
     try:
         directory = os.path.dirname(PENDING_FILE)
@@ -613,8 +665,13 @@ def _save_pending_locked(entries: list[dict[str, str]]) -> bool:
         with open(temporary, "w", encoding="utf-8") as handle:
             json.dump(entries, handle, indent=2)
             handle.write("\n")
+            handle.flush()
+            try:
+                os.fsync(handle.fileno())
+            except OSError:
+                # Flushing to disk is best effort; the file is still replaced safely.
+                pass
         os.replace(temporary, PENDING_FILE)
-        return True
     except OSError as exc:
         logging.warning("Could not write pending whitelist file %s: %s", PENDING_FILE, exc)
         try:
@@ -622,6 +679,11 @@ def _save_pending_locked(entries: list[dict[str, str]]) -> bool:
         except OSError:
             pass
         return False
+    # The in-memory copy is only refreshed once the new list is safely on disk,
+    # so a failed write never leaves memory and file out of sync.
+    _PENDING_CACHE = entries
+    _PENDING_CACHE_PATH = PENDING_FILE
+    return True
 
 
 def read_pending() -> list[dict[str, str]]:
@@ -642,8 +704,18 @@ def add_pending(kind: str, identifier: str) -> bool:
         return saved
 
 
-def discard_pending(kind: str, identifier: str) -> bool:
-    """Forget a pending player; returns True when an entry was removed."""
+PENDING_REMOVED = "removed"
+PENDING_MISSING = "missing"
+PENDING_FAILED = "failed"
+
+
+def discard_pending_result(kind: str, identifier: str) -> str:
+    """Remove a pending player and report what happened.
+
+    "removed" - the entry is gone from the pending file.
+    "missing" - there was no such entry.
+    "failed"  - the file could not be written, so the entry is still saved.
+    """
     with PENDING_LOCK:
         entries = _load_pending_locked()
         key = _pending_key(kind, identifier)
@@ -651,9 +723,15 @@ def discard_pending(kind: str, identifier: str) -> bool:
             entry for entry in entries if _pending_key(entry["kind"], entry["identifier"]) != key
         ]
         if len(remaining) == len(entries):
-            return False
-        _save_pending_locked(remaining)
-        return True
+            return PENDING_MISSING
+        if not _save_pending_locked(remaining):
+            return PENDING_FAILED
+        return PENDING_REMOVED
+
+
+def discard_pending(kind: str, identifier: str) -> bool:
+    """Forget a pending player; returns True when an entry was removed and stored."""
+    return discard_pending_result(kind, identifier) == PENDING_REMOVED
 
 
 def queue_pending_entry(kind: str, identifier: str) -> tuple[str, str]:
@@ -665,7 +743,7 @@ def queue_pending_entry(kind: str, identifier: str) -> tuple[str, str]:
         )
     return "error", (
         f"{identifier} could not be resolved and the pending entry could not be written to disk. "
-        "The request is kept until the service restarts; check the pending file permissions."
+        "Check the pending file permissions and try again; the request was not saved."
     )
 
 
@@ -758,6 +836,9 @@ def process_pending_entries() -> None:
     for entry in read_pending():
         kind = entry["kind"]
         identifier = entry["identifier"]
+        key = _pending_key(kind, identifier)
+        if key in _PENDING_SKIPPED:
+            continue
         try:
             status, message = change_whitelist(
                 "add",
@@ -766,7 +847,14 @@ def process_pending_entries() -> None:
                 queue_on_failure=False,
                 timeout=VERIFY_TIMEOUT_SECONDS,
             )
-        except (OSError, ValueError, RuntimeError, ConnectionError, socket.timeout) as exc:
+        except ValueError as exc:
+            # The saved entry is not a usable player name (a hand-edited file,
+            # for example). Keep it on disk for the administrator, but stop
+            # retrying it every cycle.
+            _PENDING_SKIPPED.add(key)
+            logging.warning("Pending entry %s is not a valid player name and is skipped: %s", identifier, exc)
+            continue
+        except (OSError, RuntimeError, ConnectionError, socket.timeout) as exc:
             logging.warning("Pending whitelist retry failed for %s: %s", identifier, exc)
             continue
         if status == "success" or (status == "info" and "already on the whitelist" in message.casefold()):
@@ -1090,7 +1178,12 @@ class Handler(BaseHTTPRequestHandler):
             entries = "".join(player_row(player, session) for player in players) or '<p>No entries found in whitelist.json.</p>'
             pending = read_pending()
             pending_section = ""
-            if pending:
+            pending_problem = pending_file_problem()
+            if pending_problem:
+                pending_section = f"""
+<section class="panel"><h2>Pending additions</h2>
+<p class="notice error" role="status">{html.escape(pending_problem)}</p></section>"""
+            elif pending:
                 pending_rows = "".join(pending_row(entry, session) for entry in pending)
                 pending_section = f"""
 <section class="panel"><h2>Pending additions <span class="tag">({len(pending)})</span></h2>
@@ -1196,11 +1289,17 @@ class Handler(BaseHTTPRequestHandler):
             self.redirect("/", self.flash_cookie("error", "Java whitelisting is disabled (ENABLE_JAVA=0)."))
             return
         if path == "/pending/cancel":
-            if discard_pending(kind, identifier):
-                message = "Pending entry removed."
+            result = discard_pending_result(kind, identifier)
+            if result == PENDING_REMOVED:
+                status, message = "info", "Pending entry removed."
+            elif result == PENDING_MISSING:
+                status, message = "info", "That entry was not pending."
             else:
-                message = "That entry was not pending."
-            self.redirect("/", self.flash_cookie("info", message))
+                status, message = "error", (
+                    "The pending entry could not be removed because the pending file could not be "
+                    "written. Check the pending file permissions and try again."
+                )
+            self.redirect("/", self.flash_cookie(status, message))
             return
         action = "add" if path == "/add" else "remove"
         try:
@@ -1289,8 +1388,10 @@ def preflight_problems() -> list[str]:
         problems.append(
             f"RCON_PORT must be a number between 1 and 65535 (current value: {os.getenv('RCON_PORT', RCON_PORT)!r})."
         )
-    if HOST not in {"127.0.0.1", "::1", "localhost", "0.0.0.0", "::"}:
-        problems.append("APP_HOST must be 127.0.0.1, ::1, localhost, 0.0.0.0 or ::.")
+    if not valid_bind_host(HOST):
+        problems.append(
+            "APP_HOST must be an IP address (for example 127.0.0.1, 0.0.0.0 or ::) or localhost."
+        )
     if not ENABLE_BEDROCK and not ENABLE_JAVA:
         problems.append("ENABLE_BEDROCK and ENABLE_JAVA are both disabled, so there is nothing to manage.")
     if not os.path.isfile(WHITELIST_FILE):
@@ -1304,6 +1405,11 @@ def preflight_problems() -> list[str]:
         problems.append("TLS_CERT is set but TLS_KEY is missing.")
     if TLS_KEY and not TLS_CERT:
         problems.append("TLS_KEY is set but TLS_CERT is missing.")
+    with PENDING_LOCK:
+        _load_pending_locked()
+    pending_problem = pending_file_problem()
+    if pending_problem:
+        problems.append(pending_problem)
     return problems
 
 

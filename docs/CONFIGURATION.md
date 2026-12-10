@@ -12,6 +12,16 @@ Settings files use `KEY=value` lines. Comments start with `#`, an optional
 `export ` prefix is accepted and values may be quoted. Copy
 [`config.example.env`](../config.example.env) to get started.
 
+The format is deliberately small, not a shell script:
+
+- One `KEY=value` per line. A `#` starts a comment only at the start of a line,
+  so a value may contain `#`.
+- A value may be wrapped in matching single or double quotes; the quotes are
+  removed. Everything else is taken literally, so backslashes and `\n` stay as
+  they are written.
+- A later line with the same key replaces the earlier one.
+- Unknown keys are ignored, so the file can carry notes for other tools.
+
 ```bash
 python app.py --config /etc/minecraft-whitelist-manager.env --check
 ```
@@ -35,7 +45,7 @@ python app.py --config /etc/minecraft-whitelist-manager.env --check
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `APP_HOST` | `127.0.0.1` | Bind address. `0.0.0.0` listens on every interface. `::` enables IPv6 too. |
+| `APP_HOST` | `127.0.0.1` | Bind address. `0.0.0.0` listens on every interface. `::` enables IPv6 too. Any IP address is accepted, so the app can be bound to a single interface (for example the Tailscale address). |
 | `APP_PORT` | `8765` | Listen port. |
 | `COOKIE_SECURE` | `true` | Adds the `Secure` flag to the session cookie. Set `false` only for plain HTTP on a trusted LAN. The installers set `false` for LAN use. |
 | `TLS_CERT` | empty | PEM certificate for HTTPS. Both `TLS_CERT` and `TLS_KEY` must be set to enable TLS. |

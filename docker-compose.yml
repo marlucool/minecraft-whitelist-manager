@@ -19,6 +19,10 @@ services:
     environment:
       SESSION_SECRET: "${SESSION_SECRET:?set SESSION_SECRET in .env}"
       RCON_PASSWORD: "${RCON_PASSWORD:?set RCON_PASSWORD in .env}"
+      # A container cannot reach RCON that is bound to the host's 127.0.0.1.
+      # Bind the Minecraft server's RCON to an address the container can reach
+      # (LAN address or Docker bridge) and firewall the port, or use
+      # network_mode: host on Linux. See docs/INSTALL.md.
       RCON_HOST: "${RCON_HOST:-host.docker.internal}"
       RCON_PORT: "${RCON_PORT:-25575}"
       WHITELIST_FILE: "/data/whitelist.json"

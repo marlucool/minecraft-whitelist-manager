@@ -28,6 +28,8 @@ def tearDownModule():
 def reset_pending():
     app._PENDING_CACHE = None
     app._PENDING_CACHE_PATH = None
+    app._PENDING_LOAD_ERROR = None
+    app._PENDING_SKIPPED.clear()
     try:
         os.unlink(_PENDING_PATH)
     except OSError:
@@ -391,6 +393,54 @@ class PendingQueueTests(unittest.TestCase):
         self.assertTrue(app.discard_pending("bedrock", "NewPlayer"))
         self.assertEqual(app.read_pending(), [])
         self.assertFalse(app.discard_pending("bedrock", "NewPlayer"))
+
+    def test_cancelling_reports_a_failed_write(self):
+        app.add_pending("bedrock", "NewPlayer")
+        with patch.object(app, "_save_pending_locked", return_value=False):
+            self.assertEqual(app.discard_pending_result("bedrock", "NewPlayer"), app.PENDING_FAILED)
+            self.assertFalse(app.discard_pending("bedrock", "NewPlayer"))
+        self.assertEqual(app.read_pending(), [{"kind": "bedrock", "identifier": "NewPlayer"}])
+
+    def test_a_corrupt_pending_file_is_never_overwritten(self):
+        with open(_PENDING_PATH, "w", encoding="utf-8") as handle:
+            handle.write("{ this is not json")
+        self.assertFalse(app.add_pending("bedrock", "NewPlayer"))
+        with open(_PENDING_PATH, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "{ this is not json")
+        self.assertIsNotNone(app.pending_file_problem())
+
+    def test_pending_writes_start_again_after_the_file_is_repaired(self):
+        with open(_PENDING_PATH, "w", encoding="utf-8") as handle:
+            handle.write("{ this is not json")
+        self.assertFalse(app.add_pending("bedrock", "NewPlayer"))
+        with open(_PENDING_PATH, "w", encoding="utf-8") as handle:
+            json.dump([], handle)
+        self.assertTrue(app.add_pending("bedrock", "NewPlayer"))
+        self.assertIsNone(app.pending_file_problem())
+        self.assertEqual(app.read_pending(), [{"kind": "bedrock", "identifier": "NewPlayer"}])
+
+    def test_a_failed_write_leaves_the_saved_list_untouched(self):
+        app.add_pending("bedrock", "NewPlayer")
+        with patch.object(app.os, "replace", side_effect=OSError("disk full")):
+            self.assertFalse(app.add_pending("bedrock", "SecondPlayer"))
+        self.assertEqual(app.read_pending(), [{"kind": "bedrock", "identifier": "NewPlayer"}])
+        with open(_PENDING_PATH, encoding="utf-8") as handle:
+            stored = json.load(handle)
+        self.assertEqual(stored, [{"kind": "bedrock", "identifier": "NewPlayer"}])
+
+    def test_preflight_reports_an_unreadable_pending_file(self):
+        with open(_PENDING_PATH, "w", encoding="utf-8") as handle:
+            handle.write("{ this is not json")
+        problems = app.preflight_problems()
+        self.assertTrue(any("pending file" in problem for problem in problems))
+
+    def test_an_invalid_pending_entry_is_not_retried_forever(self):
+        app.add_pending("bedrock", "bad name")
+        with patch.object(app, "change_whitelist", side_effect=ValueError("not a valid name")) as change:
+            app.process_pending_entries()
+            app.process_pending_entries()
+        self.assertEqual(change.call_count, 1)
+        self.assertEqual(app.read_pending(), [{"kind": "bedrock", "identifier": "bad name"}])
 
     def test_pending_player_is_added_once_it_can_be_resolved(self):
         app.add_pending("bedrock", "NewPlayer")

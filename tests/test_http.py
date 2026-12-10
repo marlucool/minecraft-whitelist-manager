@@ -243,7 +243,7 @@ class HttpIntegrationTests(unittest.TestCase):
             self.assertIn("NewPlayer", rendered)
             self.assertIn('action="/pending/cancel"', rendered)
 
-        with patch.object(app, "discard_pending", return_value=True) as discard:
+        with patch.object(app, "discard_pending_result", return_value=app.PENDING_REMOVED) as discard:
             status, headers, _ = self.request(
                 "POST",
                 "/pending/cancel",
@@ -259,6 +259,29 @@ class HttpIntegrationTests(unittest.TestCase):
         discard.assert_called_once_with("bedrock", "NewPlayer")
         self.assertTrue(self.find_cookie(headers, "wm_flash"))
 
+    def test_pending_cancel_reports_a_failed_write(self):
+        session_cookie = self.login()
+        csrf = self.csrf_from(session_cookie)
+
+        with patch.object(app, "discard_pending_result", return_value=app.PENDING_FAILED):
+            status, headers, _ = self.request(
+                "POST",
+                "/pending/cancel",
+                body=urlencode({"csrf": csrf, "gamertag": "NewPlayer", "kind": "bedrock"}),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Origin": f"http://127.0.0.1:{self.port}",
+                },
+                cookie=session_cookie,
+            )
+
+        self.assertEqual(status, 303)
+        flash = self.find_cookie(headers, "wm_flash")
+        self.assertTrue(flash)
+        parsed = app.read_flash(flash[len("wm_flash=") :])
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed[0], "error")
+
     def test_pending_cancel_requires_a_valid_session(self):
         status, _, _ = self.request(
             "POST",
@@ -268,6 +291,17 @@ class HttpIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(status, 303)
         self.assertEqual(dict(self.request("GET", "/")[1]).get("Location"), "/login")
+
+    def test_an_unreadable_pending_file_is_shown_in_the_interface(self):
+        session_cookie = self.login()
+        problem = "The pending file pending.json could not be read. Pending changes are disabled."
+        with patch.object(app, "read_pending", return_value=[]):
+            with patch.object(app, "pending_file_problem", return_value=problem):
+                status, _, body = self.request("GET", "/", cookie=session_cookie)
+        self.assertEqual(status, 200)
+        rendered = body.decode("utf-8")
+        self.assertIn("could not be read", rendered)
+        self.assertIn("Pending changes are disabled", rendered)
 
     def test_disabled_sections_are_hidden(self):
         session_cookie = self.login()

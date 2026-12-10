@@ -30,9 +30,29 @@ sudo journalctl -u minecraft-whitelist-manager -f
 | `Cannot reach RCON at ...` | The server is not listening on that host/port, or it is bound to another interface. Check `rcon.port` and `rcon.bind` in `server.properties`. |
 | `RCON authentication failed` | `RCON_PASSWORD` does not match `rcon.password`. Restart the Minecraft server after changing the password. |
 | `Unexpected RCON authentication response` | Something else is answering on that port. Confirm the port is really RCON. |
-| Works locally but not from a container | Use `host.docker.internal` (or the server's LAN address) instead of `127.0.0.1`; the container has its own loopback. |
+| Works locally but not from a container | Use `host.docker.internal` (or the server's LAN address) instead of `127.0.0.1`; the container has its own loopback. If RCON is bound to `127.0.0.1` on the host, the container cannot reach it at all: bind RCON to an address the container can reach and firewall the port, or use `network_mode: host` on Linux. See [INSTALL.md](INSTALL.md#rcon-from-a-container). |
 
 Never expose RCON to the internet. It gives full server control.
+
+## Docker and RCON
+
+The container reaches the host through `host.docker.internal`, not through the
+host's loopback address. A Minecraft server with `rcon.bind=127.0.0.1` is
+therefore unreachable from the container, and the symptom is
+`Cannot reach RCON at host.docker.internal:25575`.
+
+Check what RCON is bound to:
+
+```bash
+grep -E '^rcon\.(port|bind)' /srv/minecraft/server.properties
+ss -ltnp | grep 25575
+```
+
+Fix it by binding RCON to an address the container can reach (the host's LAN
+address or the Docker bridge address) and restricting the port with a
+firewall, by moving the Minecraft server into the same Docker network, or by
+using `network_mode: host` on Linux. The full table is in
+[INSTALL.md](INSTALL.md#rcon-from-a-container).
 
 ## Floodgate and Bedrock
 
@@ -68,6 +88,8 @@ Never expose RCON to the internet. It gives full server control.
 |---|---|
 | The pending list is empty but a player is missing | The player was never added. Floodgate may have resolved a different account; add the player again from the app. |
 | `could not be written to disk` | The service cannot write `PENDING_FILE`. Fix the permissions or point it at a writable directory. |
+| `The pending file ... could not be read` | The pending file is damaged or not readable. The manager keeps the file as it is and refuses to write pending changes, so nothing is lost. Fix the permissions, repair the JSON, or delete the file, and the pending list works again. |
+| `Pending entry ... is not a valid player name` | A hand-edited pending file contains a name the manager cannot use. The entry stays in the file and is skipped instead of being retried forever. Remove or correct it. |
 | The pending list keeps growing | Each entry is retried every `PENDING_RETRY_SECONDS`. Cancel entries for typos from the UI. |
 | I want to forget a gamertag | Cancel it in the UI and delete the pending file. |
 

@@ -113,6 +113,26 @@ pending list in a named volume. `RCON_HOST` defaults to
 `host.docker.internal`, which reaches an RCON server running on the same
 machine; use the server's LAN address when it runs elsewhere.
 
+### RCON from a container
+
+A container cannot reach RCON that is bound to the host's loopback address.
+`host.docker.internal` resolves to an address of the host (the Docker bridge
+gateway or a LAN address), and a Minecraft server with `rcon.bind=127.0.0.1`
+only accepts connections on `127.0.0.1` itself. The container's own
+`127.0.0.1` is the container, not the host.
+
+Pick one of these setups:
+
+| Setup | What to do |
+|---|---|
+| Minecraft server on the host | Set `rcon.bind` in `server.properties` to an address the container can reach (the host's LAN address or the Docker bridge address such as `172.17.0.1`), keep `RCON_HOST=host.docker.internal`, and let the firewall accept RCON only from localhost and the Docker bridge. |
+| Minecraft server on another machine | Set `RCON_HOST` to that machine's address and allow the port only from the Docker host. |
+| Minecraft server in Docker | Put both containers in the same network and set `RCON_HOST` to the Minecraft service name. |
+| Linux only, same host | Use `network_mode: host` and `RCON_HOST=127.0.0.1`. The `ports:` section is ignored in that mode, so publish the port with Tailscale Serve or a reverse proxy instead. |
+
+Never bind RCON to `0.0.0.0` on a public interface. RCON gives full control
+over the server.
+
 Without compose:
 
 ```bash

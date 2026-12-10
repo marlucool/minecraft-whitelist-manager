@@ -199,6 +199,23 @@ class PreflightTests(unittest.TestCase):
                         problems = app.preflight_problems()
         self.assertTrue(any("APP_PORT" in problem for problem in problems))
 
+    def test_any_ip_address_is_a_valid_bind_address(self):
+        self.assertTrue(app.valid_bind_host("127.0.0.1"))
+        self.assertTrue(app.valid_bind_host("0.0.0.0"))
+        self.assertTrue(app.valid_bind_host("::"))
+        self.assertTrue(app.valid_bind_host("localhost"))
+        self.assertTrue(app.valid_bind_host("192.168.1.10"))
+        self.assertFalse(app.valid_bind_host("not-an-address"))
+        self.assertFalse(app.valid_bind_host(""))
+
+    def test_a_specific_bind_address_is_accepted(self):
+        with patch.object(app, "WHITELIST_FILE", self.whitelist):
+            with patch.object(app, "SESSION_SECRET", "secret"):
+                with patch.object(app, "RCON_PASSWORD", "password"):
+                    with patch.object(app, "HOST", "192.168.1.10"):
+                        problems = app.preflight_problems()
+        self.assertFalse(any("APP_HOST" in problem for problem in problems))
+
 
 class CommandLineTests(unittest.TestCase):
     def test_flags_are_parsed(self):

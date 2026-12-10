@@ -55,10 +55,15 @@ Optional TLS (\`TLS_CERT\` and \`TLS_KEY\`) is supported for deployments that do
 - No MFA is implemented; tailnet membership and ACLs are part of the security boundary.
 - The app uses Python's built-in HTTP server behind Tailscale Serve. Do not expose it directly to untrusted networks.
 - Access is passwordless. DNS rebinding is blocked by the Host allowlist, but keep the service on trusted networks and use Tailscale ACLs; the Host check is not a substitute for network isolation.
+- The Host allowlist classifies the **header value**, not the network the request came from. By default it accepts any `*.ts.net` name and any non-public IP literal, without checking that the name belongs to your tailnet or that the client is on that network. Set `ALLOWED_HOSTS` to the exact names you use.
+- `Tailscale-User-Login` is trusted only because it arrives from loopback. Loopback is not a cryptographic identity: any other local process that can open a connection to the app can send that header itself and bypass `ALLOWED_TAILSCALE_USERS`. Keep the app bound to loopback when that header is in use, and treat the host as part of the trust boundary.
+- Sessions are not revoked server-side. A copied cookie stays valid until it expires (eight hours); there is no session list to invalidate. Rotate `SESSION_SECRET` to end every open session, and use HTTPS so the cookie cannot be read from the network.
 - Concurrent whitelist changes wait at most `RCON_LOCK_TIMEOUT_SECONDS`; requests beyond that receive a "try again" notice instead of queuing indefinitely.
 - The whitelist display reads \`whitelist.json\`; it does not query a separate player database.
 - Players that Floodgate cannot resolve yet are stored in \`PENDING_FILE\` and retried in the background. That file contains gamertags, so it stays on the host with owner-only permissions; delete it if a gamertag must be forgotten.
 - A successful RCON response means the command was accepted by the server; the manager additionally verifies the resulting whitelist state before reporting success.
+- RCON replies are collected until the connection is idle for `RCON_IDLE_TIMEOUT_SECONDS`, because the protocol has no end-of-response marker that every server implementation sends. A server that stalls for longer than that timeout can truncate its reply; the manager then verifies the change in `whitelist.json` before it reports success.
+- If `PENDING_FILE` cannot be read (wrong permissions or damaged JSON), the manager keeps the file untouched, refuses to write pending changes and says so in the interface and in `--check` output. Repair or remove the file to continue.
 
 ## Incident response
 
