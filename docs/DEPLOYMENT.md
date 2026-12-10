@@ -107,8 +107,8 @@ sudo tailscale serve reset
 
 1. Confirm the current whitelist displayed in the app.
 2. Add one approved Bedrock gamertag.
-3. Confirm the Floodgate command succeeds and the entry appears in \`whitelist.json\`.
-4. Add one Java username and confirm the vanilla \`whitelist\` command succeeds.
+3. Confirm the Floodgate command succeeds and the entry appears in `whitelist.json`.
+4. Add one Java username and confirm the vanilla `whitelist` command succeeds.
 5. Remove that test entry if it should not remain.
 6. Confirm an unapproved player cannot join once whitelist enforcement is enabled.
 

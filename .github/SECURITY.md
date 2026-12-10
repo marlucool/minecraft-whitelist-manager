@@ -32,12 +32,12 @@ Keep `/etc/minecraft-whitelist-manager.env` root-owned and mode 0600. Do not put
 
 ## Least privilege
 
-The systemd service runs as \`minecraft-whitelist\`, not root. It requires:
+The systemd service runs as `minecraft-whitelist`, not root. It requires:
 
-- Read access to \`whitelist.json\`.
+- Read access to `whitelist.json`.
 - Loopback TCP access to the RCON port.
 - Read access to its application code and environment file.
-- Write access to \`/var/lib/minecraft-whitelist-manager\` (\`StateDirectory=\`), which holds the pending-additions file.
+- Write access to `/var/lib/minecraft-whitelist-manager` (`StateDirectory=`), which holds the pending-additions file.
 
 It does not need write access to the Minecraft directory. The server itself applies whitelist changes through RCON.
 
@@ -45,9 +45,9 @@ The Docker image runs as an unprivileged user (uid 10001), ships a health check 
 
 ## Command safety
 
-The application exposes only four game commands: Floodgate \`fwhitelist add\` and \`fwhitelist remove\`, and the vanilla \`whitelist add\` and \`whitelist remove\`. It does not accept arbitrary console commands. Gamertags are validated against a restricted character set before being quoted into the command, and Java usernames are restricted to the characters Mojang allows.
+The application exposes only four game commands: Floodgate `fwhitelist add` and `fwhitelist remove`, and the vanilla `whitelist add` and `whitelist remove`. It does not accept arbitrary console commands. Gamertags are validated against a restricted character set before being quoted into the command, and Java usernames are restricted to the characters Mojang allows.
 
-Optional TLS (\`TLS_CERT\` and \`TLS_KEY\`) is supported for deployments that do not use Tailscale Serve. The app does not generate certificates; provide your own and keep the private key readable only by the service account.
+Optional TLS (`TLS_CERT` and `TLS_KEY`) is supported for deployments that do not use Tailscale Serve. The app does not generate certificates; provide your own and keep the private key readable only by the service account.
 
 ## Known limitations
 
@@ -59,8 +59,8 @@ Optional TLS (\`TLS_CERT\` and \`TLS_KEY\`) is supported for deployments that do
 - `Tailscale-User-Login` is trusted only because it arrives from loopback. Loopback is not a cryptographic identity: any other local process that can open a connection to the app can send that header itself and bypass `ALLOWED_TAILSCALE_USERS`. Keep the app bound to loopback when that header is in use, and treat the host as part of the trust boundary.
 - Sessions are not revoked server-side. A copied cookie stays valid until it expires (eight hours); there is no session list to invalidate. Rotate `SESSION_SECRET` to end every open session, and use HTTPS so the cookie cannot be read from the network.
 - Concurrent whitelist changes wait at most `RCON_LOCK_TIMEOUT_SECONDS`; requests beyond that receive a "try again" notice instead of queuing indefinitely.
-- The whitelist display reads \`whitelist.json\`; it does not query a separate player database.
-- Players that Floodgate cannot resolve yet are stored in \`PENDING_FILE\` and retried in the background. That file contains gamertags, so it stays on the host with owner-only permissions; delete it if a gamertag must be forgotten.
+- The whitelist display reads `whitelist.json`; it does not query a separate player database.
+- Players that Floodgate cannot resolve yet are stored in `PENDING_FILE` and retried in the background. That file contains gamertags, so it stays on the host with owner-only permissions; delete it if a gamertag must be forgotten.
 - A successful RCON response means the command was accepted by the server; the manager additionally verifies the resulting whitelist state before reporting success.
 - RCON replies are collected until the connection is idle for `RCON_IDLE_TIMEOUT_SECONDS`, because the protocol has no end-of-response marker that every server implementation sends. A server that stalls for longer than that timeout can truncate its reply; the manager then verifies the change in `whitelist.json` before it reports success.
 - If `PENDING_FILE` cannot be read (wrong permissions or damaged JSON), the manager keeps the file untouched, refuses to write pending changes and says so in the interface and in `--check` output. Repair or remove the file to continue.
@@ -69,7 +69,7 @@ Optional TLS (\`TLS_CERT\` and \`TLS_KEY\`) is supported for deployments that do
 
 If the RCON password is exposed:
 
-1. Stop the service: \`sudo systemctl stop minecraft-whitelist-manager\`.
+1. Stop the service: `sudo systemctl stop minecraft-whitelist-manager`.
 2. Rotate the RCON password in Minecraft server configuration.
 3. Update the protected environment file or rerun the installer after backing up that file.
 4. Restart and verify the service.
